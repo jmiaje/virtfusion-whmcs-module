@@ -117,13 +117,24 @@ try {
                 break;
             }
 
-            $vf->requireProvisionedService($serviceID);
+            // Unlike every other client.php action, a missing VF server here
+            // isn't an error state to hard-fail on (409) — it's the normal,
+            // expected condition right after checkout before provisioning
+            // finishes. Read paths get a friendly 200 the client area can
+            // render nicely; requireProvisionedService()'s hard 409 stays in
+            // effect on every mutating action (power, rebuild, etc.).
+            if (! $vf->isServiceProvisioned($serviceID)) {
+                $vf->output(['success' => true, 'data' => ['provisioned' => false]], true, true, 200);
+                break;
+            }
 
             $data = $vf->fetchServerData($serviceID);
 
             if ($data) {
                 $vf->updateWhmcsServiceParamsOnServerObject($serviceID, $data);
-                $vf->output(['success' => true, 'data' => (new ServerResource)->process($data)], true, true, 200);
+                $resource = (new ServerResource)->process($data);
+                $resource['provisioned'] = true;
+                $vf->output(['success' => true, 'data' => $resource], true, true, 200);
                 break;
             }
 
@@ -216,11 +227,22 @@ try {
             $vf->requireRateLimit('rebuild:' . $serviceID, 60);
 
             $osId = isset($_POST['osId']) ? (int) $_POST['osId'] : 0;
-            $hostname = isset($_POST['hostname']) ? preg_replace('/[^a-zA-Z0-9.\-]/', '', $_POST['hostname']) : null;
+            $hostname = isset($_POST['hostname']) ? preg_replace('/[^a-zA-Z0-9.\-]/', '', $_POST['hostname']) : '';
             $sshKey = isset($_POST['sshKey']) ? trim((string) $_POST['sshKey']) : null;
 
             if ($osId <= 0) {
                 $vf->output(['success' => false, 'errors' => 'Invalid operating system ID'], true, true, 400);
+                break;
+            }
+
+            // Required (client-area UI always supplies one — see #vf-rebuild-hostname
+            // in overview.tpl): VirtFusion's /build endpoint 422s with an unhelpful
+            // empty errors[] body when a server has no hostname yet and none is
+            // supplied. Validating here gives a specific, actionable message instead
+            // of forwarding a doomed request upstream. See the "Hostname gotcha" note
+            // in CLAUDE.md.
+            if ($hostname === '' || strlen($hostname) > 253 || ! preg_match('/^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)*$/', $hostname)) {
+                $vf->output(['success' => false, 'errors' => 'Please enter a valid hostname'], true, true, 400);
                 break;
             }
 
@@ -271,6 +293,130 @@ try {
                 Log::insert('sshKeys', [], $e->getMessage());
                 $vf->output(['success' => true, 'data' => []], true, true, 200);
             }
+            break;
+
+            /**
+             * Add an SSH key to the customer's VirtFusion account. Account-level
+             * (not server-level) — the key becomes available as an option on
+             * every future rebuild, but is NOT retroactively injected into any
+             * currently-running server.
+             */
+        case 'sshKeyAdd':
+
+            // Mutation: anti-CSRF. Rate-limited per CLIENT (not per-service —
+            // SSH keys live on the VirtFusion account, not a specific server)
+            // so a runaway script can't spam key-creation requests.
+            $vf->requirePost();
+            $vf->requireSameOrigin();
+
+            $serviceID = $vf->validateServiceID(true);
+
+            $clientId = $vf->validateUserOwnsService($serviceID);
+            if (! $clientId) {
+                $vf->output(['success' => false, 'errors' => 'service <> owner mismatch'], true, true, 403);
+                break;
+            }
+
+            $vf->requireProvisionedService($serviceID);
+            $vf->requireRateLimit('sshKeyAdd:' . $clientId, 5);
+
+            $sshKeyName = isset($_POST['name']) ? trim((string) $_POST['name']) : '';
+            if ($sshKeyName === '') {
+                $sshKeyName = 'WHMCS-' . date('Y-m-d');
+            }
+            if (strlen($sshKeyName) > 64 || preg_match('/[\x00-\x1F\x7F]/', $sshKeyName)) {
+                $vf->output(['success' => false, 'errors' => 'Invalid key name'], true, true, 400);
+                break;
+            }
+
+            $sshPublicKey = isset($_POST['publicKey']) ? trim((string) $_POST['publicKey']) : '';
+            // Accept the common OpenSSH public-key types VirtFusion itself
+            // supports; reject anything else before it ever reaches the API.
+            if ($sshPublicKey === '' || strlen($sshPublicKey) > 8192
+                || ! preg_match('/^(ssh-rsa|ssh-ed25519|ssh-dss|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)\s+[A-Za-z0-9+\/]+=*(\s+\S.*)?$/', $sshPublicKey)) {
+                $vf->output(['success' => false, 'errors' => 'Invalid SSH public key format'], true, true, 400);
+                break;
+            }
+
+            $cs = new ConfigureService;
+            $vfUser = $cs->getVFUserDetails($clientId);
+            if (! $vfUser) {
+                $vf->output(['success' => false, 'errors' => 'Unable to resolve VirtFusion account'], true, true, 500);
+                break;
+            }
+
+            $newKeyId = $cs->createUserSshKey((int) $vfUser['id'], $sshPublicKey, $sshKeyName);
+
+            if ($newKeyId) {
+                Log::insert('sshKeyAdd', ['clientId' => $clientId, 'keyId' => $newKeyId], ['name' => $sshKeyName]);
+                $vf->output(['success' => true, 'data' => ['id' => $newKeyId, 'name' => $sshKeyName]], true, true, 200);
+                break;
+            }
+
+            $vf->output(['success' => false, 'errors' => 'Failed to add SSH key'], true, true, 500);
+            break;
+
+            /**
+             * Delete an SSH key from the customer's VirtFusion account.
+             */
+        case 'sshKeyDelete':
+
+            // Mutation: anti-CSRF.
+            //
+            // IDOR NOTE: VirtFusion's DELETE /ssh_keys/{id} is scoped by the
+            // module's account-wide-admin API token, not by end-user identity
+            // — nothing upstream stops one customer from deleting another
+            // customer's key by guessing/incrementing an ID. We close that
+            // gap here: fetch the requesting customer's OWN key list and only
+            // proceed if the requested ID actually appears in it.
+            $vf->requirePost();
+            $vf->requireSameOrigin();
+
+            $serviceID = $vf->validateServiceID(true);
+
+            $clientId = $vf->validateUserOwnsService($serviceID);
+            if (! $clientId) {
+                $vf->output(['success' => false, 'errors' => 'service <> owner mismatch'], true, true, 403);
+                break;
+            }
+
+            $vf->requireProvisionedService($serviceID);
+            $vf->requireRateLimit('sshKeyDelete:' . $clientId, 5);
+
+            $deleteKeyId = isset($_POST['keyId']) ? (int) $_POST['keyId'] : 0;
+            if ($deleteKeyId <= 0) {
+                $vf->output(['success' => false, 'errors' => 'Invalid key ID'], true, true, 400);
+                break;
+            }
+
+            $cs = new ConfigureService;
+            $user = User::find($clientId);
+            $sshKeysData = $cs->getUserSshKeys($user);
+            $ownsKey = false;
+            if ($sshKeysData && isset($sshKeysData['data'])) {
+                foreach ($sshKeysData['data'] as $k) {
+                    if ((int) ($k['id'] ?? 0) === $deleteKeyId) {
+                        $ownsKey = true;
+                        break;
+                    }
+                }
+            }
+
+            if (! $ownsKey) {
+                Log::insert('sshKeyDelete:ownership', ['clientId' => $clientId, 'keyId' => $deleteKeyId], 'Key not owned by this user');
+                $vf->output(['success' => false, 'errors' => 'SSH key does not belong to this account'], true, true, 403);
+                break;
+            }
+
+            $deleted = $cs->deleteUserSshKey($deleteKeyId);
+
+            if ($deleted) {
+                Log::insert('sshKeyDelete:ok', ['clientId' => $clientId, 'keyId' => $deleteKeyId], []);
+                $vf->output(['success' => true, 'data' => ['id' => $deleteKeyId]], true, true, 200);
+                break;
+            }
+
+            $vf->output(['success' => false, 'errors' => 'Failed to delete SSH key'], true, true, 500);
             break;
 
             /**

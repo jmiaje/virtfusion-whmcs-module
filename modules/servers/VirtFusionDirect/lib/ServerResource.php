@@ -91,7 +91,12 @@ class ServerResource
             'trafficUsed' => $trafficUsed,
             'storage' => isset($server['settings']['resources']['storage']) ? $server['settings']['resources']['storage'] . ' GB' : '-',
             'cpu' => isset($server['settings']['resources']['cpuCores']) ? $server['settings']['resources']['cpuCores'] . ' Core(s)' : '-',
+            // 'status' is VirtFusion's BUILD-lifecycle field (queued/allocated/
+            // complete/failed/...) — NOT a power state. Do not use it to decide
+            // whether the VM is running; use live.state (below) for that once
+            // buildFailed=false and status=complete.
             'status' => isset($server['state']) ? $server['state'] : 'unknown',
+            'buildFailed' => (bool) ($server['buildFailed'] ?? false),
             'powerStatus' => isset($server['hypervisor']['settings']['state']) ? $server['hypervisor']['settings']['state'] : 'unknown',
             'username' => isset($server['owner']['email']) ? $server['owner']['email'] : '',
             'password' => '',

@@ -270,6 +270,160 @@ function vfHideProgress() {
     $("#vf-action-progress").hide();
 }
 
+// Power state (Running/Powered Off/Paused/...) belongs on remoteState's
+// libvirt domstate string (data.live.state) — see vfApplyStatusBadge. This
+// maps every domstate value 'virsh domstate' can report to a label + badge
+// color; unrecognised values fall back to a titlecased echo of the raw
+// string so a future libvirt state doesn't just disappear from the UI.
+function _vfPowerStateLabel(liveState) {
+    switch (liveState) {
+        case "running":
+        case "idle":
+        case "blocked":
+            return { label: "Running", cls: "vf-badge-active" };
+        case "shut off":
+            return { label: "Powered Off", cls: "vf-badge-off" };
+        case "paused":
+        case "pmsuspended":
+            return { label: "Paused", cls: "vf-badge-awaiting" };
+        case "in shutdown":
+            return { label: "Shutting Down", cls: "vf-badge-awaiting" };
+        case "crashed":
+            return { label: "Crashed", cls: "vf-badge-suspended" };
+        default:
+            return { label: liveState.charAt(0).toUpperCase() + liveState.slice(1), cls: "vf-badge-awaiting" };
+    }
+}
+
+// data.status is VirtFusion's BUILD-lifecycle field (queued/allocated/
+// complete/failed/...), not a power state — see the comment on ServerResource
+// ::process()'s 'status' key. Once the build is complete, the real power
+// state comes from data.live.state (remoteState/libvirt domstate, already
+// fetched on every serverData call — see Module::fetchServerData).
+function vfApplyStatusBadge(data) {
+    var badge = $("#vf-status-badge");
+    badge.removeClass("vf-badge-active vf-badge-suspended vf-badge-awaiting vf-badge-info vf-badge-off");
+
+    var buildState = (data.status || "unknown").toLowerCase();
+    var liveState = data.live && data.live.state ? String(data.live.state).toLowerCase() : null;
+
+    if (data.buildFailed || buildState === "failed") {
+        badge.text("Build Failed").addClass("vf-badge-suspended");
+        return;
+    }
+    if (buildState === "suspended") {
+        badge.text("Suspended").addClass("vf-badge-suspended");
+        return;
+    }
+    // "allocated" + no built timestamp = the hypervisor slot exists but no
+    // OS install was ever requested (e.g. checkout didn't collect one).
+    // Distinct from "Provisioning" below: this one is waiting on the
+    // CUSTOMER (pick an OS in the Power & Rebuild tab), not on VirtFusion.
+    if (buildState === "allocated" && !data.builtAt) {
+        badge.text("Needs Setup").addClass("vf-badge-info");
+        return;
+    }
+    if (buildState !== "complete" && buildState !== "unknown") {
+        badge.text("Provisioning").addClass("vf-badge-info");
+        return;
+    }
+    if (liveState) {
+        var ps = _vfPowerStateLabel(liveState);
+        badge.text(ps.label).addClass(ps.cls);
+        return;
+    }
+    // Built, but this call's remoteState introspection came back empty
+    // (transient) — say "Active" rather than guessing a power state.
+    badge.text("Active").addClass("vf-badge-active");
+}
+
+// Centralises every "this server isn't fully actionable yet" UI state: the
+// Overview-tab notices, the Power & Rebuild-tab notice, the Rebuild panel's
+// framing, and disabling buttons so a customer can't trigger an action
+// that'll just 409 server-side (requireProvisionedService() is still the
+// authoritative gate — this is UX, not the security boundary).
+//
+// KEY IDEA: a server that was allocated but never built (needsSetup) or
+// whose only build attempt failed has nothing to lose — so instead of
+// dead-ending the customer into "go use the VirtFusion panel," the Rebuild
+// panel is left ENABLED and relabelled "Set Up Your Server" for these two
+// cases. Both hit the exact same POST /servers/{id}/build endpoint checkout
+// would have used (Module::rebuildServer() == ConfigureService::
+// initServerBuild()'s underlying call) — this is a UI framing change, not a
+// new capability.
+// Mirrors the Rebuild panel's current framing so vfRebuildServer() (defined
+// further down, called on button click) can skip the destructive
+// confirmation dialog when there's nothing yet to destroy. Set at the end of
+// vfApplyProvisioningState() on every serverData load.
+var vfServerNeverBuilt = false;
+
+function vfApplyProvisioningState(state) {
+    var notProvisioned = state.provisioned === false;
+    var failed = !notProvisioned && (!!state.buildFailed || state.buildState === "failed");
+    var needsSetup = !notProvisioned && !failed && state.buildState === "allocated" && !state.builtAt;
+    var building = !notProvisioned && !failed && !needsSetup && state.buildState && state.buildState !== "complete" && state.buildState !== "unknown";
+    var neverBuilt = !notProvisioned && !state.builtAt;
+
+    $("#vf-provisioning-notice").toggle(notProvisioned);
+    $("#vf-needs-setup-notice").toggle(needsSetup);
+    $("#vf-build-failed-notice").toggle(failed);
+    $("#vf-building-notice").toggle(building);
+    if (building) {
+        $("#vf-building-state").text(" (" + state.buildState + ")");
+    }
+
+    var powerNotice = $("#vf-power-disabled-notice");
+    if (notProvisioned) {
+        powerNotice.text("Your server is still being set up — power and rebuild actions will be available once it's ready.").show();
+    } else if (needsSetup) {
+        powerNotice.text("Choose an operating system below to finish setting up your server. Power actions will be available once it's installed.").show();
+    } else if (failed) {
+        powerNotice.text(state.builtAt
+            ? "Server build failed — you can try rebuilding below, or contact support if this keeps happening."
+            : "Server setup failed — you can try installing an operating system again below, or contact support if this keeps happening.").show();
+    } else if (building) {
+        powerNotice.text("Your server is still being built (" + state.buildState + ") — power and rebuild actions will be available once the build completes.").show();
+    } else {
+        powerNotice.hide();
+    }
+
+    // Rebuild panel framing — purely cosmetic (title/warning/button label/
+    // color), driven by whether the server has EVER been built, not by the
+    // current transient state. A build in progress still shows this framing
+    // underneath its disabled button rather than flashing between labels.
+    $("#vf-rebuild-title").text(neverBuilt ? "Set Up Your Server" : "Rebuild Server");
+    $("#vf-rebuild-intro").toggle(neverBuilt);
+    $("#vf-rebuild-warning").toggle(!neverBuilt);
+    $("#vf-rebuild-btn-label").text(neverBuilt ? "Install Operating System" : "Rebuild Server");
+    $("#vf-rebuild-button").toggleClass("btn-danger", !neverBuilt).toggleClass("btn-primary", neverBuilt);
+    vfServerNeverBuilt = neverBuilt;
+
+    // Hostname field: VirtFusion's /build endpoint 422s (with an unhelpful
+    // empty errors[] body) on a server that has no hostname yet and none is
+    // supplied — see the "Hostname gotcha" note in CLAUDE.md. Making this an
+    // explicit, always-populated field (rather than trying to infer
+    // never-built-ness server-side) sidesteps that entirely: a suggested
+    // value is pre-filled for first installs, the current one for rebuilds,
+    // and vfRebuildServer() below refuses to submit without one either way.
+    var hostnameInput = $("#vf-rebuild-hostname");
+    var hostnameHint = $("#vf-rebuild-hostname-hint");
+    if (neverBuilt) {
+        if (!hostnameInput.val()) {
+            hostnameInput.val("vps-" + Math.random().toString(16).slice(2, 10));
+        }
+        hostnameHint.text("Suggested — feel free to change it.");
+    } else if (state.hostname && state.hostname !== "-") {
+        hostnameInput.val(state.hostname);
+        hostnameHint.text("Changing this will rename the server as part of the rebuild.");
+    }
+
+    $("#vf-power-boot, #vf-power-restart, #vf-power-shutdown, #vf-power-poweroff").prop("disabled", notProvisioned || building || failed || needsSetup);
+    // Rebuild/Setup stays enabled through needsSetup and failed — that's the
+    // self-service recovery path. Only a genuinely in-progress build (or no
+    // VF server at all yet) blocks it.
+    $("#vf-rebuild-button").prop("disabled", notProvisioned || building);
+}
+
 function vfServerData(serviceId, systemUrl) {
     $("#vf-server-info-error").hide();
     $.ajax({
@@ -279,6 +433,16 @@ function vfServerData(serviceId, systemUrl) {
     }).done(function (response) {
         if (response.success) {
             var data = response.data;
+
+            if (data.provisioned === false) {
+                vfApplyProvisioningState({ provisioned: false });
+                $("#vf-status-badge").removeClass("vf-badge-active vf-badge-suspended vf-badge-awaiting vf-badge-off").addClass("vf-badge-info").text("Setting Up");
+                $("#vf-server-info-error").hide();
+                $("#vf-server-info").hide();
+                return;
+            }
+            vfApplyProvisioningState({ provisioned: true, buildState: (data.status || "unknown").toLowerCase(), buildFailed: !!data.buildFailed, builtAt: data.builtAt || null, hostname: data.hostname || null });
+
             $("#vf-rename-input").val(data.name);
             $("#vf-data-server-hostname").text(data.hostname);
             $("#vf-data-server-memory").text(data.memory);
@@ -347,17 +511,7 @@ function vfServerData(serviceId, systemUrl) {
             vfApplyIpMask();
 
             // Update status badge
-            var statusBadge = $("#vf-status-badge");
-            var status = (response.data.status || "unknown").toLowerCase();
-            statusBadge.text(status.charAt(0).toUpperCase() + status.slice(1));
-            statusBadge.removeClass("vf-badge-active vf-badge-suspended vf-badge-awaiting");
-            if (status === "active" || status === "running") {
-                statusBadge.addClass("vf-badge-active");
-            } else if (status === "suspended") {
-                statusBadge.addClass("vf-badge-suspended");
-            } else {
-                statusBadge.addClass("vf-badge-awaiting");
-            }
+            vfApplyStatusBadge(data);
 
             // VNC has no useful enable/disable state from VF (the panel-side
             // toggle was a firewall flag that's currently broken). Open
@@ -551,6 +705,16 @@ function vfGetBrandColor(name) {
     return "#6c757d";
 }
 
+// Renders the client-area Rebuild panel's OS picker as ONE card per OS
+// family (VirtFusion category — Debian, Ubuntu, AlmaLinux, ...) rather than
+// one card per individual version. Each card embeds a version <select> for
+// that family instead of repeating the family name/icon on every version's
+// own card — cuts a 24-card grid (4 Debian cards, 6 AlmaLinux cards, etc.)
+// down to one card per family (~8-10 cards), each pre-selected to its
+// newest non-EOL version by default. The separate checkout-page gallery
+// injected by hooks.php's ClientAreaFooterOutput has its own independent
+// vanilla-JS implementation (still the older one-card-per-version layout)
+// and isn't touched by this function.
 function vfRenderOsGallery(container, data, hiddenInput) {
     var $container = $(container);
     $container.empty();
@@ -562,97 +726,121 @@ function vfRenderOsGallery(container, data, hiddenInput) {
     }
 
     var baseUrl = data.baseUrl || "";
+    var grid = $('<div class="vf-os-grid"></div>');
 
     $.each(data.categories, function (ci, category) {
-        var section = $('<div class="vf-os-category"></div>').attr("data-category", ci);
         var brandColor = vfGetBrandColor(category.name);
+        var templates = category.templates || [];
+        if (!templates.length) return;
 
-        // Accordion header
-        var header = $('<div class="vf-os-category-header"></div>');
-        var iconSpan = $('<span class="vf-os-category-icon"></span>');
+        // Default pick: newest non-EOL version (templates arrive oldest→
+        // newest per VirtFusion's own ordering), falling back to the newest
+        // version overall if every version in this family is EOL.
+        var defaultTpl = null;
+        for (var di = templates.length - 1; di >= 0; di--) {
+            if (!templates[di].eol) { defaultTpl = templates[di]; break; }
+        }
+        if (!defaultTpl) defaultTpl = templates[templates.length - 1];
+
+        var searchTerms = [category.name];
+
+        var card = $('<div class="vf-os-card"></div>').attr("data-category", ci);
+
+        var iconDiv = $('<div class="vf-os-icon"></div>');
         if (category.icon && baseUrl) {
             var catImg = $('<img alt="">').attr("src", baseUrl + "/img/logo/" + encodeURIComponent(category.icon));
             catImg.on("error", function () {
                 $(this).parent().css("background", brandColor);
                 $(this).replaceWith($('<span></span>').text((category.name || "?")[0].toUpperCase()));
             });
-            iconSpan.append(catImg);
+            iconDiv.append(catImg);
         } else {
-            // No icon (e.g. synthetic singletons-bucket without an upstream
-            // icon) — render brand-color circle with the first letter, same
-            // as every other iconless category.
-            iconSpan.css("background", brandColor).text((category.name || "?")[0].toUpperCase());
+            iconDiv.css("background", brandColor);
+            iconDiv.append($('<span></span>').text((category.name || "?")[0].toUpperCase()));
         }
-        var titleSpan = $('<span></span>').text(category.name + " (" + category.templates.length + ")");
-        var arrow = $('<span class="vf-os-category-arrow">' + (ci === 0 ? '&#9660;' : '&#9654;') + '</span>');
-        header.append(iconSpan).append(titleSpan).append(arrow);
-        section.append(header);
+        card.append(iconDiv);
+        card.append($('<div class="vf-os-label"></div>').text(category.name));
 
-        // Collapsible grid — first category open by default
-        var grid = $('<div class="vf-os-grid"></div>');
-        if (ci !== 0) grid.hide();
+        var eolBadge = $('<span class="vf-os-eol-badge" style="display:none;"></span>').text("EOL");
 
-        header.on("click", function () {
-            var isVisible = grid.is(":visible");
-            // Collapse all other categories
-            $container.find(".vf-os-grid").slideUp(200);
-            $container.find(".vf-os-category-arrow").html('&#9654;');
-            // Toggle this one
-            if (!isVisible) {
-                grid.slideDown(200);
-                arrow.html('&#9660;');
-            }
-        });
-
-        $.each(category.templates, function (ti, tpl) {
-            var label = tpl.name + (tpl.version ? " " + tpl.version : "") + (tpl.variant ? " " + tpl.variant : "");
-            var card = $('<div class="vf-os-card"></div>')
-                .attr("data-id", tpl.id)
-                .attr("data-search", label.toLowerCase());
-            if (tpl.eol) card.addClass("vf-os-card-eol");
-
-            var iconDiv = $('<div class="vf-os-icon"></div>');
-            if (tpl.icon && baseUrl) {
-                var tplImg = $('<img alt="">').attr("src", baseUrl + "/img/logo/" + encodeURIComponent(tpl.icon));
-                tplImg.on("error", function () {
-                    $(this).parent().css("background", brandColor);
-                    $(this).replaceWith($('<span></span>').text((tpl.name || "?")[0].toUpperCase()));
-                });
-                iconDiv.append(tplImg);
-            } else {
-                iconDiv.css("background", brandColor);
-                iconDiv.append($('<span></span>').text((tpl.name || "?")[0].toUpperCase()));
-            }
-
-            card.append(iconDiv);
-            card.append($('<div class="vf-os-label"></div>').text(tpl.name));
-            card.append($('<div class="vf-os-version"></div>').text((tpl.version || "") + (tpl.variant ? " " + tpl.variant : "")));
-            if (tpl.eol) {
-                card.append($('<span class="vf-os-eol-badge"></span>').text("EOL"));
-            }
-
-            card.on("click", function () {
-                $container.find(".vf-os-card").removeClass("vf-os-card-selected");
-                $(this).addClass("vf-os-card-selected");
-                $(hiddenInput).val(tpl.id);
-
-                var details = $("#vf-os-details");
-                details.empty();
-                details.append($('<strong></strong>').text(label));
-                if (tpl.description) {
-                    details.append($('<p class="mb-0 mt-1 text-muted"></p>').text(tpl.description));
-                }
-                details.show();
+        var versionEl;
+        if (templates.length > 1) {
+            versionEl = $('<select class="vf-os-version-select form-control form-control-sm"></select>');
+            $.each(templates, function (ti, tpl) {
+                var versionVariant = ((tpl.version || "") + (tpl.variant ? " " + tpl.variant : "")).trim();
+                var optLabel = tpl.name && tpl.name !== category.name
+                    ? (tpl.name + (versionVariant ? " " + versionVariant : ""))
+                    : (versionVariant || tpl.name);
+                versionEl.append($('<option></option>').val(tpl.id).text(optLabel + (tpl.eol ? " (EOL)" : "")));
+                searchTerms.push(tpl.name, tpl.version, tpl.variant);
             });
+            versionEl.val(defaultTpl.id);
+            // Prevent the select's own click (to open the dropdown) from
+            // being swallowed oddly by the card's click handler below —
+            // both end up calling selectFamily with the select's current
+            // value either way, so this is just about not fighting the
+            // browser's native open/close on the first click.
+            versionEl.on("click", function (e) { e.stopPropagation(); });
+            versionEl.on("change", selectFamily);
+        } else {
+            // Singleton family (or a lone member of the merged "Other"
+            // bucket) — a one-option dropdown would be pointless UI.
+            var versionVariant = ((defaultTpl.version || "") + (defaultTpl.variant ? " " + defaultTpl.variant : "")).trim();
+            versionEl = $('<div class="vf-os-version"></div>').text(versionVariant || defaultTpl.name);
+            searchTerms.push(defaultTpl.name, defaultTpl.version, defaultTpl.variant);
+        }
+        card.append(versionEl).append(eolBadge);
+        card.attr("data-search", searchTerms.join(" ").toLowerCase());
 
-            grid.append(card);
+        function selectFamily() {
+            var selectedId = templates.length > 1 ? versionEl.val() : String(defaultTpl.id);
+            var tpl = null;
+            for (var fi = 0; fi < templates.length; fi++) {
+                if (String(templates[fi].id) === String(selectedId)) { tpl = templates[fi]; break; }
+            }
+            if (!tpl) return;
+
+            $container.find(".vf-os-card").removeClass("vf-os-card-selected");
+            card.addClass("vf-os-card-selected");
+            eolBadge.toggle(!!tpl.eol);
+            $(hiddenInput).val(tpl.id);
+
+            var label = (tpl.name || category.name) + (tpl.version ? " " + tpl.version : "") + (tpl.variant ? " " + tpl.variant : "");
+            var details = $("#vf-os-details");
+            details.empty();
+            details.append($('<strong></strong>').text(label));
+            if (tpl.description) {
+                details.append($('<p class="mb-0 mt-1 text-muted"></p>').text(tpl.description));
+            }
+            details.show();
+        }
+
+        card.on("click", function (e) {
+            if (e.target === versionEl.get(0)) return; // change handler already covers this
+            selectFamily();
         });
 
-        section.append(grid);
-        $container.append(section);
+        grid.append(card);
     });
 
+    $container.append(grid);
+    $container.append($('<p id="vf-os-empty" class="text-muted vf-small mb-0" style="display:none;"></p>').text("No templates match your search."));
     $container.show();
+}
+
+// Free-text filter over the family cards' combined search string (family
+// name + every version's name/version/variant) — called on every #vf-os-
+// search keyup.
+function vfApplyOsFilters($container) {
+    var query = ($("#vf-os-search").val() || "").toLowerCase();
+    var visibleCount = 0;
+    $container.find(".vf-os-card").each(function () {
+        var $card = $(this);
+        var show = !query || ($card.attr("data-search") || "").indexOf(query) !== -1;
+        $card.toggle(show);
+        if (show) visibleCount++;
+    });
+    $container.find("#vf-os-empty").toggle(visibleCount === 0);
 }
 
 function vfLoadOsTemplates(serviceId, systemUrl) {
@@ -665,17 +853,10 @@ function vfLoadOsTemplates(serviceId, systemUrl) {
         if (response.success && response.data) {
             vfRenderOsGallery("#vf-os-gallery", response.data, "#vf-rebuild-os");
 
-            // Bind search after gallery is rendered
+            // Bind search after gallery is rendered — combines with whichever
+            // filter chip is active (see vfApplyOsFilters).
             $("#vf-os-search").on("keyup", function () {
-                var query = $(this).val().toLowerCase();
-                $("#vf-os-gallery .vf-os-card").each(function () {
-                    var match = $(this).data("search").indexOf(query) !== -1;
-                    $(this).toggle(match);
-                });
-                $("#vf-os-gallery .vf-os-category").each(function () {
-                    var hasVisible = $(this).find(".vf-os-card:visible").length > 0;
-                    $(this).toggle(hasVisible);
-                });
+                vfApplyOsFilters($("#vf-os-gallery"));
             });
         } else {
             $("#vf-os-gallery").append($('<p class="text-muted"></p>').text("No templates available")).show();
@@ -735,6 +916,11 @@ function vfLoadRebuildSshKeys(serviceId, systemUrl) {
         url: vfUrl(systemUrl, serviceId, "sshKeys")
     }).done(function (response) {
         if (response && response.success && Array.isArray(response.data)) {
+            // Re-callable: drop any previously-appended key options (keep the
+            // "No SSH key" placeholder, value="") before repopulating, so a
+            // second call — e.g. after adding/removing a key in the Manage
+            // tab — doesn't accumulate duplicate <option> entries.
+            $sel.find("option[value!='']").remove();
             response.data.forEach(function (k) {
                 if (!k || !k.id) { return; }
                 $sel.append($("<option>").val(k.id).text(k.name || ("Key #" + k.id)));
@@ -742,6 +928,133 @@ function vfLoadRebuildSshKeys(serviceId, systemUrl) {
         }
     });
 }
+
+// =============================================================
+// SSH Keys — Manage tab (list / add / delete)
+// =============================================================
+//
+// Account-level, not server-level: these keys aren't injected into any
+// currently-running server, they're just what's offered as options the next
+// time this customer rebuilds (see vfLoadRebuildSshKeys above, which this
+// re-calls after every add/delete so the two panels never go stale relative
+// to each other).
+
+function vfLoadSshKeysManage(serviceId, systemUrl) {
+    var loader = $("#vf-sshkeys-loader");
+    var list = $("#vf-sshkeys-list");
+    loader.show();
+    list.empty();
+    $.ajax({
+        type: "GET",
+        dataType: "json",
+        url: vfUrl(systemUrl, serviceId, "sshKeys")
+    }).done(function (response) {
+        if (response && response.success && Array.isArray(response.data)) {
+            vfRenderSshKeysManage(serviceId, systemUrl, response.data);
+        } else {
+            list.html('<div class="text-muted vf-small">Unable to load SSH keys.</div>');
+        }
+    }).fail(function () {
+        list.html('<div class="text-muted vf-small">Unable to load SSH keys.</div>');
+    }).always(function () {
+        loader.hide();
+    });
+}
+
+function vfRenderSshKeysManage(serviceId, systemUrl, keys) {
+    var list = $("#vf-sshkeys-list");
+    list.empty();
+    if (!keys.length) {
+        list.html('<div class="text-muted vf-small">No SSH keys yet.</div>');
+        return;
+    }
+    keys.forEach(function (k) {
+        if (!k || !k.id) { return; }
+        var row = $('<div class="vf-sshkey-row"></div>');
+        row.append($('<span class="vf-sshkey-name"></span>').text(k.name || ("Key #" + k.id)));
+        var delBtn = $('<button type="button" class="btn btn-sm btn-outline-danger">Remove</button>');
+        delBtn.on("click", function () {
+            vfDeleteSshKey(serviceId, systemUrl, k.id, k.name || ("Key #" + k.id), row);
+        });
+        row.append(delBtn);
+        list.append(row);
+    });
+}
+
+function vfDeleteSshKey(serviceId, systemUrl, keyId, keyName, rowEl) {
+    vfConfirm({
+        danger: true,
+        title: "Remove SSH key?",
+        message: 'Remove "' + keyName + '"? It will no longer be offered as an option on future server rebuilds.',
+        ok: "Remove",
+        onOk: function () {
+            $.ajax({
+                type: "POST",
+                dataType: "json",
+                url: vfUrl(systemUrl, serviceId, "sshKeyDelete"),
+                data: { keyId: keyId }
+            }).done(function (resp) {
+                if (resp && resp.success) {
+                    rowEl.remove();
+                    if ($("#vf-sshkeys-list").children().length === 0) {
+                        $("#vf-sshkeys-list").html('<div class="text-muted vf-small">No SSH keys yet.</div>');
+                    }
+                    vfLoadRebuildSshKeys(serviceId, systemUrl);
+                } else {
+                    vfShowAlert($("#vf-sshkeys-alert"), "danger", (resp && resp.errors) || "Failed to remove key");
+                }
+            }).fail(function () {
+                vfShowAlert($("#vf-sshkeys-alert"), "danger", "Failed to remove key");
+            });
+        }
+    });
+}
+
+function vfAddSshKey(serviceId, systemUrl) {
+    var nameInput = $("#vf-sshkey-name");
+    var keyInput = $("#vf-sshkey-paste");
+    var btn = $("#vf-sshkey-add-btn");
+    var spinner = $("#vf-sshkey-add-spinner");
+    var alertDiv = $("#vf-sshkeys-alert");
+    var publicKey = (keyInput.val() || "").trim();
+
+    alertDiv.hide();
+
+    if (!publicKey) {
+        vfShowAlert(alertDiv, "danger", "Paste a public key first.");
+        return;
+    }
+
+    btn.prop("disabled", true);
+    spinner.show();
+
+    $.ajax({
+        type: "POST",
+        dataType: "json",
+        url: vfUrl(systemUrl, serviceId, "sshKeyAdd"),
+        data: { name: nameInput.val() || "", publicKey: publicKey }
+    }).done(function (resp) {
+        if (resp && resp.success) {
+            nameInput.val("");
+            keyInput.val("");
+            vfLoadSshKeysManage(serviceId, systemUrl);
+            vfLoadRebuildSshKeys(serviceId, systemUrl);
+        } else {
+            vfShowAlert(alertDiv, "danger", (resp && resp.errors) || "Failed to add key.");
+        }
+    }).fail(function () {
+        vfShowAlert(alertDiv, "danger", "Failed to add key.");
+    }).always(function () {
+        btn.prop("disabled", false);
+        spinner.hide();
+    });
+}
+
+// RFC 1123-ish hostname: one or more dot-separated labels, each 1-63 chars,
+// alphanumeric with internal hyphens only (no leading/trailing hyphen per
+// label). Deliberately doesn't require a dot — a bare single-label hostname
+// (no domain suffix) is valid too.
+var VF_HOSTNAME_RE = /^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
 
 function vfRebuildServer(serviceId, systemUrl) {
     var osId = $("#vf-rebuild-os").val();
@@ -752,44 +1065,69 @@ function vfRebuildServer(serviceId, systemUrl) {
         return;
     }
 
+    var hostname = ($("#vf-rebuild-hostname").val() || "").trim();
+    if (!hostname) {
+        vfShowAlert(alertDiv, "danger", "Please enter a hostname.");
+        return;
+    }
+    if (hostname.length > 253 || !VF_HOSTNAME_RE.test(hostname)) {
+        vfShowAlert(alertDiv, "danger", "Please enter a valid hostname (letters, numbers, hyphens, and dots only).");
+        return;
+    }
+
     // Prefer a freshly pasted public key; otherwise an existing key ID from the
     // dropdown. Empty means "no key" — the server treats it as optional.
     var sshKey = ($("#vf-rebuild-ssh-paste").val() || "").trim() || $("#vf-rebuild-ssh").val() || "";
+
+    var firstInstall = vfServerNeverBuilt;
+
+    function doBuild() {
+        $("#vf-rebuild-button").prop("disabled", true);
+        $("#vf-rebuild-spinner").show();
+        alertDiv.hide();
+        vfShowProgress(firstInstall ? "Setting up your server..." : "Rebuilding server...");
+
+        $.ajax({
+            type: "POST",
+            dataType: "json",
+            url: vfUrl(systemUrl, serviceId, "rebuild"),
+            data: { osId: osId, hostname: hostname, sshKey: sshKey }
+        }).done(function (response) {
+            if (response.success) {
+                vfShowAlert(alertDiv, "success", response.data.message || (firstInstall
+                    ? "Setup started. You will receive an email when the operating system install is complete."
+                    : "Server rebuild initiated. You will receive an email when the process is complete."));
+            } else {
+                vfShowAlert(alertDiv, "danger", response.errors || (firstInstall ? "Setup failed. Please try again." : "Rebuild failed. Please try again."));
+            }
+            alertDiv.show();
+        }).fail(function (jqXHR) {
+            var msg = jqXHR && jqXHR.responseJSON && jqXHR.responseJSON.errors;
+            vfShowAlert(alertDiv, "danger", msg || "An error occurred. Please try again.");
+        }).always(function () {
+            vfHideProgress();
+            $("#vf-rebuild-spinner").hide();
+            // Cooldown: keep button disabled for 30 seconds after rebuild
+            setTimeout(function () {
+                $("#vf-rebuild-button").prop("disabled", false);
+            }, 30000);
+        });
+    }
+
+    // Skip the destructive confirmation dialog for a server that's never had
+    // an OS installed — "ALL DATA WILL BE ERASED" is meaningless (and
+    // needlessly alarming) when there's nothing on the server yet.
+    if (firstInstall) {
+        doBuild();
+        return;
+    }
 
     vfConfirm({
         danger: true,
         title: "Rebuild server?",
         message: "ALL DATA WILL BE ERASED and the operating system reinstalled. This action cannot be undone.",
         ok: "Rebuild Server",
-        onOk: function () {
-            $("#vf-rebuild-button").prop("disabled", true);
-            $("#vf-rebuild-spinner").show();
-            alertDiv.hide();
-            vfShowProgress("Rebuilding server...");
-
-            $.ajax({
-                type: "POST",
-                dataType: "json",
-                url: vfUrl(systemUrl, serviceId, "rebuild"),
-                data: { osId: osId, sshKey: sshKey }
-            }).done(function (response) {
-                if (response.success) {
-                    vfShowAlert(alertDiv, "success", response.data.message || "Server rebuild initiated. You will receive an email when the process is complete.");
-                } else {
-                    vfShowAlert(alertDiv, "danger", "Rebuild failed. Please try again.");
-                }
-                alertDiv.show();
-            }).fail(function () {
-                vfShowAlert(alertDiv, "danger", "An error occurred. Please try again.");
-            }).always(function () {
-                vfHideProgress();
-                $("#vf-rebuild-spinner").hide();
-                // Cooldown: keep button disabled for 30 seconds after rebuild
-                setTimeout(function () {
-                    $("#vf-rebuild-button").prop("disabled", false);
-                }, 30000);
-            });
-        }
+        onOk: doBuild
     });
 }
 
@@ -1463,7 +1801,7 @@ function vfLoadRdns(serviceId, systemUrl) {
             return;
         }
         if (!resp.data.enabled) {
-            list.closest(".panel").hide();
+            $("#vf-sec-rdns").hide();
             return;
         }
         vfRenderRdnsPanel(serviceId, systemUrl, resp.data.ips || []);
@@ -1686,105 +2024,71 @@ function vfAdminReconcileRdns(serviceId, systemUrl, force) {
 }
 
 // =============================================================
-// In-page Section Navigation
+// Dashboard Tabs
 // =============================================================
 //
-// Renders a "Jump to:" strip at the top of the product details page that
-// links to each visible panel. Panel discovery is data-attribute-driven —
-// any element carrying [data-vf-nav-label="..."] becomes a nav target. That
-// keeps the JS oblivious to which sections happen to exist for a given
-// install (Reverse DNS depends on PowerDNS being enabled at the template
-// level, Self-Service depends on configoption4, etc.).
-//
-// Several panels (Resources, VNC, Self-Service) are rendered as display:none
-// and revealed by their own data-load callbacks. The MutationObserver picks
-// those reveals up automatically; the staggered setTimeout fallbacks cover
-// browsers/situations where the observer misses the initial paint.
+// Switches between the top-level [data-vf-tab] panes (Overview, Power &
+// Rebuild, Performance, Network, Manage, Self-Service). Panes not present
+// in the DOM (Network/Self-Service are Smarty-gated by $rdnsEnabled /
+// $selfServiceMode) simply have no matching button — nothing special to
+// handle. Every panel inside a pane keeps its own independent show/hide
+// logic (vfServerData, vfLoadTrafficStats, vfRenderLiveStats, etc.) — those
+// only ever toggle display on their own element, and a display:block child
+// inside a display:none tab pane still renders nothing, so none of that
+// code needed to change for the tab redesign.
 
-function _vfPanelIsVisible(el) {
-    if (!el) return false;
-    if (el.style && el.style.display === "none") return false;
-    return el.offsetParent !== null || el.offsetHeight > 0;
-}
+function vfActivateTab(tabId, updateHash) {
+    var pane = document.getElementById(tabId);
+    if (!pane) return;
 
-function vfBuildSectionNav() {
-    // Map every known section to whether its panel is currently visible.
-    var panels = document.querySelectorAll("[data-vf-nav-label]");
-    var visibleIds = {};
-    panels.forEach(function (p) {
-        if (_vfPanelIsVisible(p) && p.id) visibleIds[p.id] = true;
+    document.querySelectorAll(".vf-tab-pane").forEach(function (p) {
+        var active = p.id === tabId;
+        p.style.display = active ? "" : "none";
+        p.classList.toggle("vf-tab-pane-active", active);
     });
 
-    // (Optional) inline horizontal strip — kept as a fallback if the host
-    // theme strips the WHMCS sidebar. If #vf-section-nav exists in the DOM
-    // we populate it; otherwise we silently skip and leave the sidebar
-    // version (rendered server-side via the ClientAreaPrimarySidebar hook)
-    // as the only nav.
-    var nav = document.getElementById("vf-section-nav");
-    if (nav) {
-        var list = nav.querySelector("[data-vf-nav-list]");
-        if (list) {
-            while (list.firstChild) list.removeChild(list.firstChild);
-            var visibleCount = 0;
-            panels.forEach(function (p) {
-                if (!visibleIds[p.id]) return;
-                var a = document.createElement("a");
-                a.className = "vf-nav-link";
-                a.href = "#" + p.id;
-                a.setAttribute("data-vf-target", p.id);
-                a.textContent = p.getAttribute("data-vf-nav-label") || p.id;
-                list.appendChild(a);
-                visibleCount++;
-            });
-            nav.style.display = visibleCount > 1 ? "" : "none";
-        }
+    document.querySelectorAll("[data-vf-tab]").forEach(function (btn) {
+        var active = btn.getAttribute("data-vf-tab") === tabId;
+        btn.classList.toggle("vf-tab-active", active);
+        btn.setAttribute("aria-selected", active ? "true" : "false");
+    });
+
+    if (updateHash !== false && history && history.replaceState) {
+        history.replaceState(null, "", "#" + tabId);
     }
-
-    // Sidebar items are rendered statically by the PHP hook with every
-    // possible section. Toggle their visibility per panel state so customers
-    // don't see "Live Stats" or "Reverse DNS" jump-links for panels that
-    // aren't actually rendered on this page.
-    //
-    // WHMCS 9's Twenty-One theme renders sidebar children as bare <a> elements
-    // inside a flat .list-group div — there's no per-item <li> wrapper. Older
-    // themes may use <li><a/></li>. Try <li> first (preserves layout if the
-    // theme uses one), fall back to the link element itself.
-    document.querySelectorAll("[data-vf-target]").forEach(function (el) {
-        // Skip the inline-strip links — those are rebuilt above.
-        if (el.closest && el.closest("#vf-section-nav")) return;
-        var target = el.getAttribute("data-vf-target");
-        var visible = !!visibleIds[target];
-        var li = el.closest && el.closest("li");
-        var hideTarget = li || el;
-        hideTarget.style.display = visible ? "" : "none";
-    });
 }
 
 document.addEventListener("click", function (e) {
-    // Catch both inline and sidebar nav links — both carry data-vf-target.
-    var link = e.target && e.target.closest && e.target.closest("[data-vf-target]");
-    if (!link) return;
-    var targetId = link.getAttribute("data-vf-target");
-    var target = document.getElementById(targetId);
-    if (!target) return;
+    var btn = e.target && e.target.closest && e.target.closest("[data-vf-tab]");
+    if (!btn) return;
     e.preventDefault();
-    var top = target.getBoundingClientRect().top + window.pageYOffset - 16;
-    window.scrollTo({ top: top, behavior: "smooth" });
-    if (history && history.replaceState) {
-        history.replaceState(null, "", "#" + targetId);
-    }
+    vfActivateTab(btn.getAttribute("data-vf-tab"));
+    btn.focus();
 });
 
-(function _vfInitSectionNav() {
+// Left/Right arrow navigation between tab buttons when one has focus.
+document.addEventListener("keydown", function (e) {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    var current = document.activeElement;
+    if (!current || !current.hasAttribute("data-vf-tab")) return;
+    var tabs = Array.prototype.slice.call(document.querySelectorAll("[data-vf-tab]"));
+    var idx = tabs.indexOf(current);
+    if (idx === -1) return;
+    var next = e.key === "ArrowRight" ? tabs[(idx + 1) % tabs.length] : tabs[(idx - 1 + tabs.length) % tabs.length];
+    e.preventDefault();
+    vfActivateTab(next.getAttribute("data-vf-tab"));
+    next.focus();
+});
+
+(function _vfInitTabs() {
     function init() {
-        vfBuildSectionNav();
-        [400, 1200, 2500].forEach(function (ms) { setTimeout(vfBuildSectionNav, ms); });
-        try {
-            var obs = new MutationObserver(vfBuildSectionNav);
-            document.querySelectorAll("[data-vf-nav-label]").forEach(function (p) {
-                obs.observe(p, { attributes: true, attributeFilter: ["style", "class"] });
-            });
-        } catch (e) { /* MutationObserver missing — staggered timeouts cover us */ }
+        var hashId = (location.hash || "").replace("#", "");
+        var initial = (hashId && document.getElementById(hashId) && document.querySelector("[data-vf-tab='" + hashId + "']"))
+            ? hashId
+            : "vf-tab-overview";
+        if (document.getElementById(initial)) {
+            vfActivateTab(initial, false);
+        }
     }
     if (document.readyState === "loading") {
         document.addEventListener("DOMContentLoaded", init);

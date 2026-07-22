@@ -376,14 +376,26 @@ class Module
      *
      * @param  int  $serviceID
      * @param  int  $osId  Operating system template ID
-     * @param  string|null  $hostname  Optional new hostname
+     * @param  string  $hostname  Hostname/name to (re)assign — sent as BOTH
+     *                            VirtFusion's `name` (display label) and
+     *                            `hostname` (guest DNS hostname) fields. See
+     *                            the "Hostname/name gotcha" note in
+     *                            CLAUDE.md: `/build` 422s (with an unhelpful
+     *                            empty errors[] body) on a server that's
+     *                            never been built unless `name` specifically
+     *                            is supplied — `ConfigureService::
+     *                            initServerBuild()`'s checkout-time build is
+     *                            the proof, it has only ever set `name`, and
+     *                            that path works. client.php requires and
+     *                            validates a non-empty value before ever
+     *                            calling this method.
      * @return object|false
      */
-    public function rebuildServer($serviceID, $osId, $hostname = null, $sshKey = null)
+    public function rebuildServer($serviceID, $osId, $hostname, $sshKey = null)
     {
         try {
             $osId = (int) $osId;
-            if ($osId <= 0) {
+            if ($osId <= 0 || $hostname === '' || $hostname === null) {
                 return false;
             }
 
@@ -392,10 +404,7 @@ class Module
                 return false;
             }
 
-            $buildData = ['operatingSystemId' => $osId, 'email' => true];
-            if ($hostname !== null && $hostname !== '') {
-                $buildData['hostname'] = $hostname;
-            }
+            $buildData = ['operatingSystemId' => $osId, 'email' => true, 'name' => $hostname, 'hostname' => $hostname];
 
             // Optional SSH key: a numeric value is an existing VirtFusion key ID;
             // a value with a recognised public-key prefix is a raw key that we
@@ -607,7 +616,26 @@ class Module
         }
 
         if (! empty($otherTemplates)) {
-            $categories[] = ['name' => 'Other', 'icon' => $otherIcon ?? null, 'templates' => $otherTemplates];
+            // A VirtFusion install can ALSO have a genuine category literally
+            // named "Other" (>1 templates, survives the loop above via the
+            // normal branch) — merge into that existing entry instead of
+            // pushing a second array item with the same display name, which
+            // would render as two identically-labelled "Other" buckets.
+            $existingOtherIndex = null;
+            foreach ($categories as $idx => $existingCategory) {
+                if ($existingCategory['name'] === 'Other') {
+                    $existingOtherIndex = $idx;
+                    break;
+                }
+            }
+            if ($existingOtherIndex !== null) {
+                $categories[$existingOtherIndex]['templates'] = array_merge($categories[$existingOtherIndex]['templates'], $otherTemplates);
+                if (! $categories[$existingOtherIndex]['icon'] && isset($otherIcon)) {
+                    $categories[$existingOtherIndex]['icon'] = $otherIcon;
+                }
+            } else {
+                $categories[] = ['name' => 'Other', 'icon' => $otherIcon ?? null, 'templates' => $otherTemplates];
+            }
         }
 
         return $categories;
@@ -1311,6 +1339,22 @@ class Module
         }
 
         return true;
+    }
+
+    /**
+     * Non-fatal counterpart to requireProvisionedService() — a plain boolean
+     * check for read paths (client.php's serverData case) that want to
+     * render a friendly "still being set up" state instead of hard-failing
+     * with a 409. Mutating actions should keep using requireProvisionedService().
+     *
+     * @param  int  $serviceID  WHMCS service ID
+     * @return bool
+     */
+    public function isServiceProvisioned(int $serviceID): bool
+    {
+        $row = Database::getSystemService($serviceID);
+
+        return $row && ! empty($row->server_id);
     }
 
     /**
