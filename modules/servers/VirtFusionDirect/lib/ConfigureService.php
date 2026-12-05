@@ -335,9 +335,14 @@ class ConfigureService extends Module
      *
      * @param  int  $userId  VirtFusion user ID
      * @param  string  $publicKey  Raw SSH public key (ssh-rsa ..., ssh-ed25519 ..., etc.)
+     * @param  string|null  $name  Display name for the key. Defaults to an
+     *                             auto-generated "WHMCS-{date}" label (the
+     *                             checkout-time key path doesn't collect a
+     *                             name from the customer); the client-area
+     *                             "add key" flow passes its own.
      * @return int|null Created key ID or null on failure
      */
-    public function createUserSshKey(int $userId, string $publicKey): ?int
+    public function createUserSshKey(int $userId, string $publicKey, ?string $name = null): ?int
     {
         try {
             if (! $this->cp) {
@@ -348,7 +353,7 @@ class ConfigureService extends Module
 
             $keyData = [
                 'userId' => $userId,
-                'name' => 'WHMCS-' . date('Y-m-d'),
+                'name' => $name !== null && $name !== '' ? $name : 'WHMCS-' . date('Y-m-d'),
                 'publicKey' => trim($publicKey),
             ];
 
@@ -369,6 +374,42 @@ class ConfigureService extends Module
             Log::insert(__FUNCTION__, [], $e->getMessage());
 
             return null;
+        }
+    }
+
+    /**
+     * Delete an SSH key from VirtFusion by ID.
+     *
+     * CALLER MUST VERIFY OWNERSHIP FIRST. This method (and the underlying
+     * VirtFusion endpoint) does not scope by end-user identity — the
+     * module's API token is account-wide-admin, so it will happily delete
+     * ANY key ID it's given. client.php's sshKeyDelete action is the actual
+     * security boundary: it fetches the requesting customer's own key list
+     * and confirms the target ID is in it before ever calling this method.
+     *
+     * @param  int  $keyId  VirtFusion SSH key ID
+     * @return bool True on HTTP 200/204, false otherwise
+     */
+    public function deleteUserSshKey(int $keyId): bool
+    {
+        try {
+            if (! $this->cp) {
+                return false;
+            }
+
+            $request = $this->initCurl($this->cp['token']);
+
+            $response = $request->delete(sprintf('%s/ssh_keys/%d', $this->cp['url'], $keyId));
+
+            Log::insert(__FUNCTION__, $request->getRequestInfo(), $response);
+
+            $httpCode = $request->getRequestInfo('http_code');
+
+            return $httpCode == 200 || $httpCode == 204;
+        } catch (\Exception $e) {
+            Log::insert(__FUNCTION__, [], $e->getMessage());
+
+            return false;
         }
     }
 }

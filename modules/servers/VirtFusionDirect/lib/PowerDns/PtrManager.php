@@ -6,6 +6,7 @@ use WHMCS\Database\Capsule as DB;
 use WHMCS\Module\Server\VirtFusionDirect\Cache;
 use WHMCS\Module\Server\VirtFusionDirect\Database;
 use WHMCS\Module\Server\VirtFusionDirect\Log;
+use WHMCS\Module\Server\VirtFusionDirect\Module;
 
 /**
  * Orchestrates PTR lifecycle against PowerDNS for VirtFusion servers.
@@ -394,6 +395,7 @@ class PtrManager
             'preserved' => 0,
             'forward_missing' => 0,
             'no_zone' => 0,
+            'not_built' => 0,
             'errors' => 0,
         ];
         if (! Config::isEnabled()) {
@@ -404,21 +406,52 @@ class PtrManager
         $row = Database::getSystemService($serviceId);
         if (! $row || empty($row->server_object)) {
             $summary['errors']++;
+            Log::insert('PowerDns:reconcile', ['service' => $serviceId], 'Aborted: no stored server_object for this service (mod_virtfusion_direct row missing or empty)');
 
             return $summary;
         }
         $serverObject = json_decode($row->server_object, true);
         if (! is_array($serverObject)) {
             $summary['errors']++;
+            Log::insert('PowerDns:reconcile', ['service' => $serviceId], 'Aborted: stored server_object is not valid JSON: ' . json_last_error_msg());
 
             return $summary;
         }
 
         $hostname = self::extractHostname($serverObject);
         if ($hostname === null) {
-            $summary['errors']++;
+            // Before concluding this server was never built, try a live refetch —
+            // the cached server_object can go stale on its own (e.g. a server
+            // imported/attached to this module after being provisioned some other
+            // way, whose cached blob was captured before VirtFusion had assigned
+            // a name/hostname, with nothing since to refresh it — the "Update
+            // Server Object" admin action is manual-only). This is the same live
+            // call admin.php's rdnsStatus/listPtrs path already makes, so a
+            // service showing a correct hostname there but "not built" here would
+            // otherwise be a stale-cache false negative, not a real state.
+            $liveData = (new Module)->fetchServerData($serviceId);
+            $liveHostname = $liveData !== false ? self::extractHostname($liveData) : null;
 
-            return $summary;
+            if ($liveHostname !== null) {
+                $hostname = $liveHostname;
+                $serverObject = $liveData;
+                Database::updateSystemServiceServerObject($serviceId, $liveData);
+                Log::insert('PowerDns:reconcile', ['service' => $serviceId], 'Cached server_object had no hostname; self-healed via live refetch, hostname=' . $liveHostname);
+            } elseif ($liveData !== false) {
+                // Live data confirms it genuinely has no name/hostname yet —
+                // expected for a server that's never been built (no OS selected
+                // at checkout, or not yet rebuilt after being allocated). Not a
+                // failure: kept separate from "errors" so the admin UI doesn't
+                // flag it as one.
+                $summary['not_built']++;
+
+                return $summary;
+            } else {
+                $summary['errors']++;
+                Log::insert('PowerDns:reconcile', ['service' => $serviceId], 'Aborted: cached server_object had no hostname and live refetch failed');
+
+                return $summary;
+            }
         }
 
         $extracted = IpUtil::extractIps($serverObject);
@@ -445,6 +478,7 @@ class PtrManager
                         $summary['added']++;
                     } else {
                         $summary['errors']++;
+                        Log::insert('PowerDns:reconcile', ['ip' => $ip, 'service' => $serviceId], 'writePtr (add) failed, PowerDNS API returned HTTP ' . $result['http']);
                     }
 
                     continue;
@@ -461,6 +495,7 @@ class PtrManager
                         $summary['reset']++;
                     } else {
                         $summary['errors']++;
+                        Log::insert('PowerDns:reconcile', ['ip' => $ip, 'service' => $serviceId], 'writePtr (reset) failed, PowerDNS API returned HTTP ' . $result['http']);
                     }
 
                     continue;
@@ -505,6 +540,7 @@ class PtrManager
             'preserved' => 0,
             'forward_missing' => 0,
             'no_zone' => 0,
+            'not_built' => 0,
             'errors' => 0,
         ];
         if (! Config::isEnabled()) {
@@ -529,6 +565,7 @@ class PtrManager
                 $summary['preserved'] += $r['preserved'];
                 $summary['forward_missing'] += $r['forward_missing'];
                 $summary['no_zone'] += $r['no_zone'];
+                $summary['not_built'] += $r['not_built'];
                 $summary['errors'] += $r['errors'];
             } catch (\Throwable $e) {
                 $summary['errors']++;
@@ -700,11 +737,27 @@ class PtrManager
     }
 
     /**
-     * Extract the server hostname from a VirtFusion server payload.
+     * Extract the DNS-relevant hostname from a VirtFusion server payload, for
+     * PTR/reverse-DNS purposes ONLY — this is NOT the same value the client-area
+     * Overview tab displays (ServerResource::process() shows `name` and `hostname`
+     * as two independent fields, no fallback between them; this method's fallback
+     * exists purely so PTR reconciliation has something to work with).
+     *
+     * Prefers `name` over `hostname` — deliberately the opposite of `hostname`
+     * first. `name` is the field this module's own rename feature actually edits
+     * (Module::renameServer() PUTs /servers/{id}/modify/name and then treats the
+     * new name as the canonical hostname for its own syncServer() call) — VirtFusion's
+     * separate `hostname` field is read-only from this module's side, never written
+     * to after creation, so it silently goes stale the moment a server is renamed.
+     * A real incident (service 2957) showed exactly this: customer renamed via WHMCS
+     * to "zeroseven.webhostns.com" (both `name` and VirtFusion's own panel agreed),
+     * set up forward DNS for it, yet reconcile kept checking the untouched, stale
+     * `hostname` field ("zero7.webhostns.com") and reported forward_missing because
+     * THAT string had no A record — not because anything was actually wrong.
+     * Falls back to `hostname` only when `name` is absent or "-" (e.g. server not
+     * yet built — see the empty-name/null-hostname discussion in CLAUDE.md).
      *
      * Accepts either object or array shape, wrapped or unwrapped by a `data` property.
-     * Falls back to `name` when `hostname` is absent or "-", matching the semantics
-     * of the existing ServerResource::process() behavior.
      *
      * Public so lifecycle call sites (createAccount, renameServer) can pull the
      * hostname from a response or stored JSON blob without duplicating the logic.
@@ -720,11 +773,11 @@ class PtrManager
             return null;
         }
         $data = $serverObject['data'] ?? $serverObject;
-        if (! empty($data['hostname']) && $data['hostname'] !== '-') {
-            return (string) $data['hostname'];
-        }
         if (! empty($data['name']) && $data['name'] !== '-') {
             return (string) $data['name'];
+        }
+        if (! empty($data['hostname']) && $data['hostname'] !== '-') {
+            return (string) $data['hostname'];
         }
 
         return null;

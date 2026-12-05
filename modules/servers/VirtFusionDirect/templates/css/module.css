@@ -13,6 +13,31 @@
     margin-right: 7px;
 }
 
+/* Outline buttons — Lagom's own .btn-outline-danger/.btn-outline-secondary
+   render essentially unstyled (no visible border, near-invisible text) in
+   dark mode, so these give the same "quiet, not a primary action" outline
+   look using tokens confirmed to adapt correctly instead (see "Dark mode"
+   in CLAUDE.md). .btn still supplies sizing/padding/border-radius — these
+   only replace the color treatment .btn-outline-* would have. */
+.vf-btn-outline-danger {
+    background: transparent;
+    border: 1px solid var(--state-danger-text, #dc3545);
+    color: var(--state-danger-text, #dc3545);
+}
+.vf-btn-outline-danger:hover {
+    background: var(--state-danger-bg, rgba(220, 53, 69, 0.1));
+    color: var(--state-danger-text, #dc3545);
+}
+.vf-btn-outline-secondary {
+    background: transparent;
+    border: 1px solid var(--gray-lighter-3, #6c757d);
+    color: var(--gray-base, #6c757d);
+}
+.vf-btn-outline-secondary:hover {
+    background: var(--gray-lighter-4, rgba(108, 117, 125, 0.1));
+    color: var(--gray-darker, #495057);
+}
+
 /* Status Badges */
 .vf-badge {
     font-size: 0.75rem;
@@ -23,16 +48,26 @@
     display: inline-block;
 }
 .vf-badge-active {
-    background-color: rgba(32, 177, 0, 0.12);
-    color: #276900;
+    background-color: var(--state-success-bg, rgba(32, 177, 0, 0.12));
+    color: var(--state-success-text, #276900);
 }
 .vf-badge-awaiting {
-    background-color: rgba(177, 89, 0, 0.12);
-    color: #692000;
+    background-color: var(--state-warning-bg, rgba(177, 89, 0, 0.12));
+    color: var(--state-warning-text, #692000);
 }
 .vf-badge-suspended {
-    background-color: rgba(220, 53, 69, 0.12);
-    color: #721c24;
+    background-color: var(--state-danger-bg, rgba(220, 53, 69, 0.12));
+    color: var(--state-danger-text, #721c24);
+}
+/* Provisioning/building — informational, not alarming. */
+.vf-badge-info {
+    background-color: var(--state-info-bg, rgba(37, 99, 235, 0.12));
+    color: var(--state-info-text, #1d4ed8);
+}
+/* Powered off — a normal customer-initiated state, not a warning. */
+.vf-badge-off {
+    background-color: var(--badge-default-bg, rgba(108, 117, 125, 0.15));
+    color: var(--gray-base, #495057);
 }
 
 /* Power Management */
@@ -79,7 +114,7 @@
 
 /* Skeleton Loading */
 .vf-skeleton {
-    background: linear-gradient(90deg, #e9ecef 25%, #f4f4f4 50%, #e9ecef 75%);
+    background: linear-gradient(90deg, var(--gray-lighter-4, #e9ecef) 25%, var(--gray-faded, #f4f4f4) 50%, var(--gray-lighter-4, #e9ecef) 75%);
     background-size: 200% 100%;
     animation: vf-skeleton-pulse 1.5s ease-in-out infinite;
     border-radius: 4px;
@@ -158,11 +193,71 @@
     font-family: monospace;
     font-size: 0.9rem;
 }
+/* SSH Keys (Manage tab) — card gallery matching the OS-family picker's
+   visual language (.vf-os-grid/.vf-os-card), not the older row-list. */
+.vf-sshkey-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+    gap: 10px;
+}
+.vf-sshkey-card {
+    position: relative;
+    border: 2px solid var(--gray-lighter-3, #dee2e6);
+    border-radius: 8px;
+    padding: 14px 10px;
+    text-align: center;
+    overflow: hidden;
+    transition: border-color 0.15s, box-shadow 0.15s, transform 0.15s;
+}
+.vf-sshkey-card:hover {
+    border-color: #337ab7;
+    transform: translateY(-1px);
+    box-shadow: 0 3px 8px rgba(0,0,0,0.08);
+}
+.vf-sshkey-icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 9px;
+    margin: 0 auto 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(51,122,183,0.1);
+    color: #337ab7;
+    flex-shrink: 0;
+}
+.vf-sshkey-name {
+    font-weight: 700;
+    font-size: 13.5px;
+    line-height: 1.25;
+    word-break: break-word;
+}
+.vf-sshkey-remove {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 20px;
+    height: 20px;
+    line-height: 18px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: rgba(0,0,0,0.06);
+    color: var(--gray-lighter, #888);
+    font-size: 15px;
+    cursor: pointer;
+    transition: background-color 0.15s, color 0.15s;
+}
+.vf-sshkey-remove:hover {
+    background: #dc3545;
+    color: #fff;
+}
+
 /* Backup Timeline */
 .vf-timeline {
     position: relative;
     padding-left: 20px;
-    border-left: 2px solid #dee2e6;
+    border-left: 2px solid var(--gray-lighter-3, #dee2e6);
     margin-left: 8px;
 }
 .vf-timeline-item {
@@ -191,12 +286,12 @@
 /* Server Name Dropdown */
 #vf-name-dropdown {
     position: relative;
-    background: #fff;
-    border: 1px solid #dee2e6;
+    background: var(--dropdown-bg, #fff);
+    border: 1px solid var(--dropdown-border, #dee2e6);
     border-radius: 6px;
     margin-top: 4px;
     max-width: 250px;
-    box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+    box-shadow: var(--dropdown-box-shadow, 0 2px 8px rgba(0,0,0,0.1));
     z-index: 10;
 }
 .vf-name-option {
@@ -204,7 +299,7 @@
     cursor: pointer;
     font-family: monospace;
     font-size: 0.85rem;
-    border-bottom: 1px solid #f0f0f0;
+    border-bottom: 1px solid var(--gray-lighter-4, #f0f0f0);
 }
 .vf-name-option:last-child {
     border-bottom: none;
@@ -217,7 +312,7 @@
 .vf-ip-copy {
     padding: 2px 5px;
     line-height: 1;
-    color: #6c757d;
+    color: var(--gray-lighter, #6c757d);
     background: none;
     border: 1px solid transparent;
     border-radius: 3px;
@@ -252,7 +347,7 @@
     gap: 8px;
     padding: 10px 12px;
     margin-top: 6px;
-    border: 1px solid #dee2e6;
+    border: 1px solid var(--gray-lighter-3, #dee2e6);
     border-radius: 6px;
     cursor: pointer;
     font-weight: 700;
@@ -291,27 +386,28 @@
 .vf-os-category-arrow {
     margin-left: auto;
     font-size: 0.7rem;
-    color: #888;
+    color: var(--gray-lighter, #888);
 }
 .vf-os-grid {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 10px;
     padding: 10px 0;
     margin-bottom: 4px;
 }
 .vf-os-card {
-    width: 120px;
-    border: 2px solid #dee2e6;
+    border: 2px solid var(--gray-lighter-3, #dee2e6);
     border-radius: 8px;
-    padding: 10px 8px;
+    padding: 14px 10px;
     text-align: center;
     cursor: pointer;
     overflow: hidden;
-    transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s;
+    transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s, transform 0.15s;
 }
 .vf-os-card:hover {
     border-color: #337ab7;
+    transform: translateY(-1px);
+    box-shadow: 0 3px 8px rgba(0,0,0,0.08);
 }
 .vf-os-card-selected {
     border-color: #337ab7;
@@ -322,35 +418,48 @@
     opacity: 0.6;
 }
 .vf-os-icon {
-    width: 40px;
-    height: 40px;
-    border-radius: 8px;
-    margin: 0 auto 6px;
+    width: 44px;
+    height: 44px;
+    border-radius: 9px;
+    margin: 0 auto 8px;
     display: flex;
     align-items: center;
     justify-content: center;
     color: #fff;
     font-weight: 700;
-    font-size: 1.1rem;
+    font-size: 1.15rem;
     overflow: hidden;
     flex-shrink: 0;
 }
 .vf-os-icon img {
     max-width: 100%;
     max-height: 100%;
-    width: 24px;
-    height: 24px;
+    width: 26px;
+    height: 26px;
     object-fit: contain;
 }
 .vf-os-label {
-    font-weight: 600;
-    font-size: 12px;
-    line-height: 1.2;
+    font-weight: 700;
+    font-size: 14.5px;
+    line-height: 1.25;
+    margin-bottom: 8px;
 }
 .vf-os-version {
-    font-size: 10px;
-    color: #888;
+    font-size: 11.5px;
+    color: var(--gray-lighter, #888);
     line-height: 1.2;
+}
+/* One version-selector per OS family card (see vfRenderOsGallery in
+   module.js) — deliberately small/unobtrusive so the family identity (icon
+   + name) stays the visual focus of the card; only families with more than
+   one available version get one (a single-option select would be pointless
+   UI, so those render a plain .vf-os-version label instead). */
+.vf-os-version-select {
+    font-size: 12px;
+    padding: 3px 6px;
+    height: auto;
+    text-align: center;
+    text-align-last: center;
 }
 .vf-os-eol-badge {
     display: inline-block;
@@ -360,10 +469,10 @@
     font-weight: 700;
     padding: 1px 5px;
     border-radius: 3px;
-    margin-top: 3px;
+    margin-top: 6px;
 }
 #vf-os-details {
-    border-top: 1px solid #dee2e6;
+    border-top: 1px solid var(--gray-lighter-3, #dee2e6);
     padding-top: 10px;
 }
 .vf-os-search {
@@ -373,16 +482,25 @@
 @media (max-width: 768px) {
     .vf-os-grid {
         gap: 6px;
-    }
-    .vf-os-card {
-        width: calc(50% - 3px);
-        min-width: 100px;
+        grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
     }
 }
 
 /* Resource panel */
+/* Thin divider between rows within a column — was in the original mockup
+   (each row separated by a hairline, not just margin) and got dropped when
+   the markup was implemented. Last row in each column skips it so there's
+   no trailing line right above the panel's bottom padding. */
+.vf-resource-item {
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--gray-lighter-4, #eee);
+}
+.vf-resource-item:last-child {
+    border-bottom: none;
+    padding-bottom: 0;
+}
 .vf-resource-item .progress {
-    background-color: rgba(0,0,0,0.08);
+    background-color: var(--gray-lighter-4, rgba(0,0,0,0.08));
     border-radius: 4px;
 }
 
@@ -473,6 +591,17 @@
 }
 
 /* =========================================================================
+   Network tab — interface/IP detail panel
+   ========================================================================= */
+.vf-net-ipv6-row {
+    padding: 8px 0;
+    border-bottom: 1px solid var(--gray-lighter-3, rgba(0,0,0,.06));
+}
+.vf-net-ipv6-row:last-child {
+    border-bottom: none;
+}
+
+/* =========================================================================
    Reverse DNS panel
    ========================================================================= */
 .vf-rdns-row {
@@ -481,7 +610,7 @@
     align-items: center;
     gap: 10px;
     padding: 8px 0;
-    border-bottom: 1px solid rgba(0,0,0,.06);
+    border-bottom: 1px solid var(--gray-lighter-3, rgba(0,0,0,.06));
 }
 .vf-rdns-row:last-child { border-bottom: none; }
 .vf-rdns-ip {
@@ -490,7 +619,8 @@
     min-width: 180px;
     font-weight: 600;
 }
-.vf-rdns-edit {
+.vf-rdns-edit,
+.vf-rdns-view {
     display: flex;
     flex: 1 1 auto;
     gap: 6px;
@@ -575,86 +705,43 @@
     .vf-rdns-subnet-inputs { flex-direction: column; }
 }
 
-/* ---------------- In-page Section Nav ---------------- */
-.vf-section-nav-body {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    align-items: center;
-}
-.vf-section-nav-body::before {
-    content: "Jump to:";
-    font-weight: 600;
-    color: #555;
-    margin-right: 4px;
-    font-size: 13px;
-}
-.vf-nav-link {
-    display: inline-block;
-    padding: 4px 10px;
-    border: 1px solid #d6d8db;
-    border-radius: 4px;
-    background: #f8f9fa;
-    color: #333;
-    text-decoration: none;
-    font-size: 13px;
-    line-height: 1.4;
-    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
-}
-.vf-nav-link:hover,
-.vf-nav-link:focus {
-    background: #e9ecef;
-    border-color: #adb5bd;
-    color: #000;
-    text-decoration: none;
-    outline: none;
-}
-@media (max-width: 576px) {
-    .vf-section-nav-body::before { display: block; width: 100%; margin-bottom: 4px; }
-}
-
 /* ---------------- Server Overview meta bar ---------------- */
 .vf-overview-meta {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
     align-items: center;
-    padding: 8px 12px;
-    background: #f8f9fa;
-    border: 1px solid #e6e8eb;
-    border-radius: 4px;
 }
 .vf-meta-chip {
     display: inline-block;
     padding: 3px 10px;
-    background: #fff;
-    border: 1px solid #d6d8db;
+    background: var(--badge-bg, #fff);
+    border: 1px solid var(--gray-lighter-3, #d6d8db);
     border-radius: 12px;
     font-size: 12px;
-    color: #333;
+    color: var(--gray-darker, #333);
     line-height: 1.5;
 }
 .vf-meta-chip-muted {
-    color: #6c757d;
+    color: var(--gray-lighter, #6c757d);
     font-style: italic;
     background: transparent;
     border: none;
     padding: 3px 4px;
 }
 .vf-mask-ips-btn {
-    margin-left: auto;
     font-size: 12px;
     padding: 3px 10px;
 }
 @media (max-width: 576px) {
-    .vf-mask-ips-btn { margin-left: 0; width: 100%; }
+    .vf-mask-ips-btn { width: 100%; }
 }
 
 /* ---------------- Live Stats panel ---------------- */
 .vf-live-bar {
     width: 100%;
     height: 14px;
-    background: #e9ecef;
+    background: var(--gray-lighter-4, #e9ecef);
     border-radius: 7px;
     overflow: hidden;
     position: relative;
@@ -671,12 +758,12 @@
     background: linear-gradient(90deg, #dc3545, #c82333);
 }
 .vf-livestats-updated {
-    color: #6c757d;
+    color: var(--gray-lighter, #6c757d);
 }
 
 /* ---------------- Filesystem rows ---------------- */
 .vf-fs-row .progress {
-    background-color: #e9ecef;
+    background-color: var(--gray-lighter-4, #e9ecef);
 }
 .vf-fs-row .progress-bar {
     background-color: #337ab7;
@@ -701,6 +788,81 @@
 .vf-panel-grid > .card {
     margin-bottom: 0 !important;
     height: 100%;
+}
+
+/* ---------------- Server Overview 2-column split ---------------- */
+/*
+ * Plain flexbox, not Bootstrap's .row/.col-md-6 — this theme doesn't
+ * reliably render Bootstrap's grid classes as side-by-side columns (both
+ * columns were observed stacking full-width instead), so the split is done
+ * with a self-contained rule that doesn't depend on it.
+ */
+.vf-overview-cols {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 32px;
+}
+.vf-overview-col {
+    flex: 1 1 240px;
+    min-width: 240px;
+}
+
+
+/* ---------------- Row scan icons (Server Overview + Resources) ---------------- */
+/*
+ * Small muted icon before each row label — a scan aid, not decoration; kept
+ * the same visual weight as the label text so the row is still led by the
+ * word, not the glyph.
+ */
+.vf-row-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+}
+.vf-row-icon {
+    color: var(--gray-lighter, #8a939c);
+    flex-shrink: 0;
+}
+
+/* ---------------- Inline view/edit toggle ---------------- */
+/*
+ * Reusable pattern: a field shows as plain text + a small pencil button by
+ * default (view mode) rather than an always-open input box, and only
+ * switches to its edit row when the customer actually wants to change it.
+ * Used by the Server Overview "Name" field and Reverse DNS PTR rows.
+ */
+.vf-inline-edit {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 30px;
+}
+.vf-inline-edit-value {
+    word-break: break-word;
+}
+.vf-inline-edit-value:empty::before {
+    content: "-";
+    color: #999;
+}
+.vf-inline-edit-btn {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--gray-lighter, #888);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 0.15s, color 0.15s;
+}
+.vf-inline-edit-btn:hover {
+    background: rgba(51,122,183,0.1);
+    color: #337ab7;
 }
 
 /* ---------------- Server Overview rename row ---------------- */
@@ -782,19 +944,147 @@ body.vf-mask-active input.vf-sensitive:hover {
    ========================================================================= */
 .vf-confirm-backdrop{position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,0);backdrop-filter:blur(0px);transition:background 0.2s ease,backdrop-filter 0.2s ease}
 .vf-confirm-backdrop.vf-confirm-visible{background:rgba(15,23,42,0.45);backdrop-filter:blur(4px)}
-.vf-confirm-dialog{background:#ffffff;border-radius:18px;box-shadow:0 24px 60px rgba(15,23,42,0.18),0 4px 12px rgba(15,23,42,0.08);padding:28px 28px 24px;max-width:420px;width:calc(100% - 32px);display:flex;flex-direction:column;gap:16px;transform:translateY(12px) scale(0.97);opacity:0;transition:transform 0.22s cubic-bezier(0.34,1.56,0.64,1),opacity 0.18s ease}
+.vf-confirm-dialog{background:var(--dropdown-bg,#ffffff);border-radius:18px;box-shadow:var(--modal-content-box-shadow,0 24px 60px rgba(15,23,42,0.18),0 4px 12px rgba(15,23,42,0.08));padding:28px 28px 24px;max-width:420px;width:calc(100% - 32px);display:flex;flex-direction:column;gap:16px;transform:translateY(12px) scale(0.97);opacity:0;transition:transform 0.22s cubic-bezier(0.34,1.56,0.64,1),opacity 0.18s ease}
 .vf-confirm-backdrop.vf-confirm-visible .vf-confirm-dialog{transform:translateY(0) scale(1);opacity:1}
-.vf-confirm-icon{width:44px;height:44px;border-radius:12px;background:#f1f5f9;display:flex;align-items:center;justify-content:center;color:#64748b;flex-shrink:0}
-.vf-confirm-icon.vf-confirm-icon-danger{background:#fff1f2;color:#e11d48}
+.vf-confirm-icon{width:44px;height:44px;border-radius:12px;background:var(--gray-lighter-4,#f1f5f9);display:flex;align-items:center;justify-content:center;color:var(--gray-lighter,#64748b);flex-shrink:0}
+.vf-confirm-icon.vf-confirm-icon-danger{background:var(--state-danger-bg,#fff1f2);color:var(--state-danger-text,#e11d48)}
 .vf-confirm-body{display:flex;flex-direction:column;gap:6px}
-.vf-confirm-title{font-size:16px;font-weight:700;color:#0f172a;line-height:1.3}
-.vf-confirm-msg{font-size:13.5px;color:#475569;line-height:1.6}
+.vf-confirm-title{font-size:16px;font-weight:700;color:var(--gray-darker,#0f172a);line-height:1.3}
+.vf-confirm-msg{font-size:13.5px;color:var(--gray-base,#475569);line-height:1.6}
 .vf-confirm-actions{display:flex;gap:10px;justify-content:flex-end;margin-top:4px}
 .vf-confirm-btn{appearance:none;border-radius:999px;padding:9px 20px;font-size:13.5px;font-weight:600;cursor:pointer;border:none;transition:all 0.15s ease;line-height:1}
-.vf-confirm-btn-cancel{background:#f1f5f9;color:#475569;border:1.5px solid #e2e8f0}
-.vf-confirm-btn-cancel:hover{background:#e2e8f0;color:#0f172a}
+.vf-confirm-btn-cancel{background:var(--gray-lighter-4,#f1f5f9);color:var(--gray-base,#475569);border:1.5px solid var(--gray-lighter-3,#e2e8f0)}
+.vf-confirm-btn-cancel:hover{background:var(--gray-lighter-3,#e2e8f0);color:var(--gray-darker,#0f172a)}
 .vf-confirm-btn-danger{background:#e11d48;color:#ffffff;box-shadow:0 2px 8px rgba(225,29,72,0.30)}
 .vf-confirm-btn-danger:hover{background:#be123c;box-shadow:0 4px 14px rgba(225,29,72,0.35)}
 .vf-confirm-btn-danger:active{transform:translateY(1px)}
 .vf-confirm-btn-primary{background:#2563eb;color:#ffffff;box-shadow:0 2px 8px rgba(37,99,235,0.28)}
 .vf-confirm-btn-primary:hover{background:#1d4ed8}
+
+/* =========================================================================
+   Dashboard shell — header + tabs (client-area overview.tpl only)
+   ========================================================================= */
+
+.vf-dashboard {
+    display: flex;
+    flex-direction: column;
+}
+
+/* Header: identity, status, quick actions, meta chips. Reuses the theme's
+   own .panel/.card chrome (BS3/4/5 dual class, set in overview.tpl) — only
+   the internal layout below is new. */
+.vf-dash-header-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+.vf-dash-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+.vf-dash-title h3 {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.vf-dash-quick-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+@media (max-width: 576px) {
+    .vf-dash-header-row { flex-direction: column; align-items: stretch; }
+    .vf-dash-quick-actions { width: 100%; }
+    .vf-dash-quick-actions .btn { flex: 1 1 auto; }
+}
+
+/* Tab strip. Horizontal scroll on narrow viewports rather than wrapping —
+   keeps the strip a single predictable row at any width. */
+.vf-tabs {
+    display: flex;
+    gap: 4px;
+    border-bottom: 2px solid var(--gray-lighter-4, #e6e8eb);
+    margin-bottom: 16px;
+    overflow-x: auto;
+    /* Setting only overflow-x leaves overflow-y at its default (visible),
+       but per spec browsers then compute overflow-y to auto too — the strip
+       has no vertical overflow, but a scrollbar track was reserving space
+       anyway. Pin it to hidden explicitly so only horizontal scroll can ever
+       appear. */
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+}
+.vf-tab {
+    appearance: none;
+    background: none;
+    border: none;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -2px;
+    padding: 10px 16px;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--gray-lighter, #6c757d);
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color 0.15s ease, border-color 0.15s ease;
+}
+.vf-tab:hover {
+    /* --gray-darker is Lagom's adaptive emphasis-text token — light #17191C,
+       dark #E0E0E0 — so this stays legible in both themes without a
+       separate dark-mode rule. The old literal #212529 was invisible
+       against a dark card. */
+    color: var(--gray-darker, #212529);
+}
+.vf-tab:focus-visible {
+    outline: 2px solid #2563eb;
+    outline-offset: -2px;
+    border-radius: 4px 4px 0 0;
+}
+.vf-tab.vf-tab-active {
+    color: #2563eb;
+    border-bottom-color: #2563eb;
+}
+
+/* Tab panes. JS drives the actual show/hide via inline style.display; these
+   rules are the CSS-side source of truth so the page degrades sensibly even
+   before module.js finishes initialising (first pane defaults visible). */
+.vf-tab-pane {
+    display: none;
+}
+.vf-tab-pane.vf-tab-pane-active {
+    display: block;
+}
+
+/* =========================================================================
+   Dark mode — native Lagom tokens, not a hand-rolled dark palette
+   ========================================================================= */
+/*
+ * Lagom's own stylesheet is fully CSS-variable driven and already redefines
+ * these exact custom properties under html.lagom-dark-mode (confirmed by
+ * reading templates/lagom2/core/styles/depth/assets/css/vars/*.css) — so
+ * rather than maintain a parallel dark-mode stylesheet here, every rule
+ * below just points at Lagom's token with our original literal as the
+ * fallback (for installs on a different/older theme where the variable
+ * doesn't exist). Dark mode then falls out for free: no html.lagom-dark-mode
+ * selector appears anywhere in this file.
+ *
+ *   --gray-lighter    mid-grey, same value in both themes (by design —
+ *                      only the near-black/near-white extremes get re-tuned)
+ *   --gray-lighter-3  border color, light #DEE0E3 / dark #424242
+ *   --gray-lighter-4  divider/fill color, light #EFEFF1 / dark #303030
+ *   --gray-darker     emphasis text, light #17191C / dark #E0E0E0 (flips!)
+ *   --gray-base       secondary text, light #4B4F58 / dark #B3B3B3
+ *   --state-success/warning/danger/info-bg/text  Lagom's own badge/alert
+ *                      tint pairs — already tuned for both themes
+ *   --dropdown-bg/border/box-shadow  Lagom's floating-menu surface tokens
+ *
+ * See "Dark mode" in CLAUDE.md for the full token list this was checked
+ * against — re-derive from there rather than re-fetching the theme's CSS
+ * if these need revisiting.
+ */
