@@ -796,3 +796,25 @@ add_hook('ClientAreaFooterOutput', 1, function ($vars) {
 // injecting deep-links to each dashboard tab into the WHMCS Actions sidebar.
 // Removed — with the tabs visible directly on the page, a sidebar copy of
 // the same navigation was redundant and easy to miss besides.
+
+/**
+ * Paid client-area actions (on-demand backup, extra bandwidth this month): run them
+ * once their invoice is paid. See lib/PaidActions.php. Never throws into WHMCS's
+ * payment flow; failures are kept on the row and put on the staff To-Do list.
+ */
+add_hook('InvoicePaid', 1, function ($vars) {
+    try {
+        \WHMCS\Module\Server\VirtFusionDirect\PaidActions::applyForInvoice((int) ($vars['invoiceid'] ?? 0));
+    } catch (\Throwable $e) {
+        \WHMCS\Module\Server\VirtFusionDirect\Log::insert('hook:InvoicePaid', $vars, $e->getMessage());
+    }
+});
+
+/**
+ * Admin dashboard widget: the VirtFusion control server's own health (GET /status):
+ * version, and any failing check such as an overdue scheduled task. Cached briefly
+ * so the dashboard does not call the panel on every load.
+ */
+add_hook('AdminHomeWidgets', 1, function () {
+    return new \WHMCS\Module\Server\VirtFusionDirect\StatusWidget;
+});

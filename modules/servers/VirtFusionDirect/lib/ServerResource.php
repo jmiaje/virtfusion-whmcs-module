@@ -140,6 +140,8 @@ class ServerResource
             'storageRaw' => isset($server['settings']['resources']['storage']) ? (int) $server['settings']['resources']['storage'] : 0,
             'trafficRaw' => isset($server['settings']['resources']['traffic']) ? (int) $server['settings']['resources']['traffic'] : 0,
             'trafficUsedRaw' => $trafficUsedGb ?? 0,
+            // GB bought for the current period on top of the allowance (traffic blocks).
+            'trafficBlocksRaw' => (int) ($server['trafficBlocksGb'] ?? 0),
 
             // -- Identity / catalog ---------------------------------------
             // os.templateName is always present; qemuAgent.os.* only when

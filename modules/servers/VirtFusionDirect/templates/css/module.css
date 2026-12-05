@@ -1088,3 +1088,11 @@ body.vf-mask-active input.vf-sensitive:hover {
  * against — re-derive from there rather than re-fetching the theme's CSS
  * if these need revisiting.
  */
+
+/* VirtFusion 8 features: backups, recovery, firewall, extra storage */
+.vf-row-hidden { display: none; }
+.vf-table td, .vf-table th { vertical-align: middle; }
+.vf-rescue-login { border: 1px solid var(--gray-lighter-3, #DEE0E3); border-radius: 6px; padding: 10px 14px; max-width: 460px; }
+.vf-rescue-login .vf-resource-item { padding: 4px 0; }
+.vf-rescue-login code { user-select: all; }
+#vf-iso-pick, #vf-topup-alert + .form-inline { display: flex; flex-wrap: wrap; align-items: center; }
