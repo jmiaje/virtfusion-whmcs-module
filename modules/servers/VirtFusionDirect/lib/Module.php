@@ -414,8 +414,10 @@ class Module
             // 423 (VirtFusion 8.0.0): the server is suspended or has tasks queued. Keep the
             // panel's reason so the client area can say why instead of "failed".
             if ($httpCode === 423) {
-                $this->lastApiError = self::apiErrorMessage(json_decode((string) $data, true))
-                    ?? 'The server is suspended or busy with another task. Please try again shortly.';
+                $reason = (string) self::apiErrorMessage(json_decode((string) $data, true));
+                $this->lastApiError = stripos($reason, 'suspend') !== false
+                    ? 'Your server is suspended, so it cannot be started or stopped. Please contact support or pay any overdue invoice.'
+                    : 'Your server is busy with another task' . ($reason !== '' ? ' (' . $reason . ')' : '') . '. Please try again in a few minutes.';
             }
 
             return false;
