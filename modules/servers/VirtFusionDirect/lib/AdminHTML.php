@@ -183,6 +183,45 @@ EOT;
      * @param  int  $serviceId  WHMCS service ID
      * @return string HTML fragment for the admin services tab
      */
+    /**
+     * Migration to another hypervisor (VirtFusion 8.0.0), staff only: destinations with
+     * a hybrid (copy disks; across locations) or live (no downtime) start, and the running
+     * migration's progress and actions. Rendered by vfAdminLoadMigration() in module.js.
+     */
+    public static function migrationSection($systemUrl, $serviceId)
+    {
+        $systemUrl = htmlspecialchars($systemUrl, ENT_QUOTES, 'UTF-8');
+        $serviceId = (int) $serviceId;
+
+        return <<<EOT
+            <div id="vf-mig-admin-wrap">
+                <div id="vf-mig-status"><em class="text-muted">Loading migration options…</em></div>
+                <div id="vf-mig-start" style="margin-top:8px; display:none;">
+                    <select id="vf-mig-dest" class="form-control input-sm" style="display:inline-block; width:auto;"></select>
+                    <select id="vf-mig-type" class="form-control input-sm" style="display:inline-block; width:auto;">
+                        <option value="hybrid">Hybrid (copy disks; any location; IP may change)</option>
+                        <option value="live">Live (no downtime; same location)</option>
+                    </select>
+                    <button type="button" class="btn btn-warning btn-sm" onclick="vfAdminMigrationStart({$serviceId}, '{$systemUrl}')">Start migration</button>
+                </div>
+                <span id="vf-mig-report" style="display:block; margin-top:6px"></span>
+            </div>
+            <script>if(typeof vfAdminLoadMigration==='function'){vfAdminLoadMigration({$serviceId},"{$systemUrl}");}</script>
+EOT;
+    }
+
+    /** Staff "Back up now" (Backup Manager, free for staff). */
+    public static function backupSection($systemUrl, $serviceId)
+    {
+        $systemUrl = htmlspecialchars($systemUrl, ENT_QUOTES, 'UTF-8');
+        $serviceId = (int) $serviceId;
+
+        return <<<EOT
+            <button type="button" class="btn btn-default btn-sm" onclick="vfAdminBackupNow({$serviceId}, '{$systemUrl}', this)">Back up now</button>
+            <span id="vf-backup-admin-report" style="margin-left:10px"></span>
+EOT;
+    }
+
     public static function rdnsSection($systemUrl, $serviceId)
     {
         $systemUrl = htmlspecialchars($systemUrl, ENT_QUOTES, 'UTF-8');

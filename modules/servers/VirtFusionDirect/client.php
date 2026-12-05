@@ -70,6 +70,13 @@ try {
 
     $action = $vf->validateAction(true);
 
+    // VirtFusion 8 features (Backup Manager, paid actions, rescue, ISO, firewall, disks).
+    $clientFeatureActions = ['backups', 'backupRestore', 'backupBuy', 'paidQuote', 'trafficBuy', 'rescue', 'rescueStart', 'rescueEnd', 'iso', 'isoMount', 'isoEject', 'firewall', 'firewallToggle', 'firewallRuleAdd', 'firewallRuleToggle', 'firewallRuleDelete', 'firewallApply', 'disks'];
+    if (in_array($action, $clientFeatureActions, true)) {
+        require __DIR__ . '/client-features.php';
+        exit;
+    }
+
     switch ($action) {
 
         /**
@@ -205,6 +212,11 @@ try {
 
             if ($result) {
                 $vf->output(['success' => true, 'data' => ['action' => $powerAction, 'message' => 'Power action queued successfully']], true, true, 200);
+                break;
+            }
+
+            if ($vf->lastApiError !== null) {
+                $vf->output(['success' => false, 'errors' => $vf->lastApiError], true, true, 423);
                 break;
             }
 
@@ -537,26 +549,7 @@ try {
             /**
              * Get server backups.
              */
-        case 'backups':
-
-            $serviceID = $vf->validateServiceID(true);
-
-            if (! $vf->validateUserOwnsService($serviceID)) {
-                $vf->output(['success' => false, 'errors' => 'service <> owner mismatch'], true, true, 403);
-                break;
-            }
-
-            $vf->requireProvisionedService($serviceID);
-
-            $result = $vf->getServerBackups($serviceID);
-
-            if ($result !== false) {
-                $vf->output(['success' => true, 'data' => $result], true, true, 200);
-                break;
-            }
-
-            $vf->output(['success' => false, 'errors' => 'Unable to retrieve backups'], true, true, 500);
-            break;
+        // 'backups' (Backup Manager restore points) is handled in client-features.php.
 
             // =================================================================
             // Traffic Statistics
