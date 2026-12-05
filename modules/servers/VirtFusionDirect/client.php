@@ -134,6 +134,13 @@ try {
                 $vf->updateWhmcsServiceParamsOnServerObject($serviceID, $data);
                 $resource = (new ServerResource)->process($data);
                 $resource['provisioned'] = true;
+                // Only spend the extra (cached) API call checking account-wide
+                // IPv6 block capacity when this server doesn't already have an
+                // IPv6 subnet assigned — see checkIpv6BlocksExist()'s docblock
+                // for why this can only ever be a soft "may be available" hint.
+                if (empty($resource['networkDetail']['ipv6'])) {
+                    $resource['networkDetail']['ipv6BlocksExist'] = $vf->checkIpv6BlocksExist();
+                }
                 $vf->output(['success' => true, 'data' => $resource], true, true, 200);
                 break;
             }
@@ -341,7 +348,7 @@ try {
             $cs = new ConfigureService;
             $vfUser = $cs->getVFUserDetails($clientId);
             if (! $vfUser) {
-                $vf->output(['success' => false, 'errors' => 'Unable to resolve VirtFusion account'], true, true, 500);
+                $vf->output(['success' => false, 'errors' => 'Unable to resolve your account'], true, true, 500);
                 break;
             }
 
@@ -726,17 +733,121 @@ try {
     <input type="hidden" id="pass" value="<?= $esc($password) ?>">
     <input type="hidden" id="server-name" value="<?= $esc($serverName) ?>">
     <div id="noVNC_container" style="position:fixed;inset:0;"></div>
+    <div id="vf-vnc-status" style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:14px;text-align:center;padding:24px;">
+        <div class="vf-vnc-spinner" style="width:32px;height:32px;border:3px solid #333;border-top-color:#6cf;border-radius:50%;animation:vf-vnc-spin 0.9s linear infinite;"></div>
+        <div id="vf-vnc-status-text">Connecting to console&hellip;</div>
+        <div id="vf-vnc-status-hint" style="display:none;font-size:13px;color:#888;max-width:360px;">
+            This is taking longer than usual — the console may still be starting up on the server.<br>
+            <a href="#" id="vf-vnc-reload" style="color:#6cf;">Reload and try again</a>
+        </div>
+    </div>
+    <style>@keyframes vf-vnc-spin{to{transform:rotate(360deg);}}</style>
     <script nonce="<?= $esc($nonce) ?>">
         // The token was just rotated (toggleVnc POST above), which spins the VNC
-        // process up on the hypervisor. Loading the noVNC bundle immediately can
-        // race that startup — the wss proxy then drops the socket with a 1006.
-        // Delaying the bundle load a couple of seconds lets the hypervisor bind
-        // the port first. (Timing fix contributed by ThakorRohan / FlashRDP.)
-        setTimeout(function () {
-            var s = document.createElement('script');
-            s.src = <?= json_encode($vncJsSrc, JSON_UNESCAPED_SLASHES) ?>;
-            document.body.appendChild(s);
-        }, 2500);
+        // process up on the hypervisor — it can take several seconds before the
+        // wss proxy actually has a live backend to hand off to. VirtFusion gives
+        // us no readiness signal to poll (its "enabled" flag is documented as
+        // unreliable even when true), so instead of guessing a fixed delay we
+        // actively probe the real wss endpoint ourselves: open a throwaway
+        // WebSocket, and only load the noVNC bundle once one actually succeeds
+        // and stays open — not just "accepted then immediately closed", which a
+        // fronting proxy can do even when nothing is listening behind it.
+        // Retries with backoff up to ~45s; if every attempt fails, loads the
+        // bundle anyway as a last resort (never worse than the old behaviour)
+        // and leaves the "reload" hint visible.
+        (function () {
+            var wssUrl = document.getElementById('con').value;
+            var vncJsSrc = <?= json_encode($vncJsSrc, JSON_UNESCAPED_SLASHES) ?>;
+            var statusText = document.getElementById('vf-vnc-status-text');
+            var maxAttempts = 20;
+            var retryDelayMs = 2000;
+            var holdOpenMs = 600;
+            var attempt = 0;
+            var settled = false;
+
+            function loadNoVncBundle() {
+                if (settled) return;
+                settled = true;
+                var s = document.createElement('script');
+                s.src = vncJsSrc;
+                document.body.appendChild(s);
+            }
+
+            function probe() {
+                attempt++;
+                if (statusText && attempt > 1) {
+                    statusText.textContent = 'Connecting to console… (attempt ' + attempt + ')';
+                }
+                var ws;
+                try {
+                    ws = new WebSocket(wssUrl);
+                } catch (e) {
+                    scheduleRetry();
+                    return;
+                }
+                var opened = false;
+                var decided = false;
+                ws.onopen = function () {
+                    opened = true;
+                    // A fronting proxy can accept the WS handshake even with no
+                    // live backend, then close moments later — only treat this
+                    // as real readiness if the socket survives briefly.
+                    setTimeout(function () {
+                        if (decided) return;
+                        decided = true;
+                        try { ws.close(); } catch (e) {}
+                        loadNoVncBundle();
+                    }, holdOpenMs);
+                };
+                ws.onclose = function () {
+                    if (decided) return;
+                    decided = true;
+                    scheduleRetry();
+                };
+                ws.onerror = function () {
+                    if (decided || opened) return;
+                    decided = true;
+                    try { ws.close(); } catch (e) {}
+                    scheduleRetry();
+                };
+            }
+
+            function scheduleRetry() {
+                if (settled) return;
+                if (attempt >= maxAttempts) {
+                    loadNoVncBundle();
+                    var hint = document.getElementById('vf-vnc-status-hint');
+                    if (hint) hint.style.display = 'block';
+                    return;
+                }
+                setTimeout(probe, retryDelayMs);
+            }
+
+            probe();
+        })();
+
+        // We can't inspect noVNC's internal connection state (it's
+        // VirtFusion's own bundle, not ours), so hide our status overlay
+        // the moment ANYTHING renders into its container — a
+        // library-agnostic signal that noVNC is up and doing its own thing
+        // (success or its own error UI either way means we should get out
+        // of the way).
+        try {
+            new MutationObserver(function (mutations, obs) {
+                if (document.getElementById('noVNC_container').childNodes.length > 0) {
+                    document.getElementById('vf-vnc-status').style.display = 'none';
+                    obs.disconnect();
+                }
+            }).observe(document.getElementById('noVNC_container'), { childList: true });
+        } catch (e) { /* MutationObserver unavailable — status overlay stays until reload */ }
+
+        var reloadLink = document.getElementById('vf-vnc-reload');
+        if (reloadLink) {
+            reloadLink.addEventListener('click', function (e) {
+                e.preventDefault();
+                location.reload();
+            });
+        }
     </script>
 </body>
 </html><?php
@@ -744,12 +855,20 @@ try {
             break;
 
             /**
-             * Toggle VNC on/off.
+             * Enable/disable VNC — powers the VNC tab. Live customer action
+             * (re-activated; previously unused by any UI since 1.5.0).
              *
-             * Dead path as of 1.5.0 (UI no longer exposes a toggle — see
-             * VNC notes in CLAUDE.md). Kept for backwards-compat in case any
-             * out-of-tree caller invokes it; gated as if it were live so
-             * leaving it here doesn't widen the attack surface.
+             * Enabling isn't instant on VirtFusion's side — their own panel
+             * shows a multi-second "Enable VNC" hypervisor task before the
+             * console is actually reachable, and their API gives no queue/
+             * task id we can reliably poll for it (their own OpenAPI example
+             * shows queueId: null on this endpoint). So on enable, this
+             * blocks the response for a bounded window (~15s), re-polling
+             * the plain GET /vnc endpoint's `enabled` flag ourselves, and
+             * reports back whether it was actually confirmed ready — rather
+             * than the client guessing a delay of its own (which is what an
+             * earlier, less reliable fix attempt did). Disable is a fire-
+             * and-forget flag flip, nothing to wait for.
              */
         case 'toggleVnc':
 
@@ -764,17 +883,53 @@ try {
             }
 
             $vf->requireProvisionedService($serviceID);
-            $vf->requireRateLimit('toggleVnc:' . $serviceID, 5);
+            // Window is wider than the poll loop below can take (~15s) so a
+            // slow-to-respond enable can't be immediately re-triggered.
+            $vf->requireRateLimit('toggleVnc:' . $serviceID, 20);
 
             $enabled = isset($_POST['enabled']) && $_POST['enabled'] === '1';
             $result = $vf->toggleVnc($serviceID, $enabled);
 
-            if ($result !== false) {
-                $vf->output(['success' => true, 'data' => $result], true, true, 200);
+            if ($result === false) {
+                $vf->output(['success' => false, 'errors' => 'Failed to ' . ($enabled ? 'enable' : 'disable') . ' VNC'], true, true, 500);
                 break;
             }
 
-            $vf->output(['success' => false, 'errors' => 'Failed to toggle VNC'], true, true, 500);
+            $confirmedEnabled = ! $enabled;
+            if ($enabled) {
+                for ($i = 0; $i < 10; $i++) {
+                    usleep(1500000);
+                    $check = $vf->getVncConsole($serviceID);
+                    if ($check === false) {
+                        continue;
+                    }
+                    $checkRoot = isset($check['data']) ? $check['data'] : $check;
+                    if (! empty($checkRoot['vnc']['enabled'])) {
+                        $confirmedEnabled = true;
+                        $result = $check;
+                        break;
+                    }
+                }
+            }
+
+            // Redact the plaintext VNC password (and wss token, equally
+            // sensitive) before this reaches page-level JS — this action
+            // only needs to report enabled/disabled state to the VNC tab,
+            // never the credentials themselves. The actual console
+            // connection (vncViewer) fetches and injects the password
+            // entirely server-side, so nothing here depends on the browser
+            // having seen it. Direct external VNC login (ip:port + this
+            // password in a native client) is being blocked at the network
+            // level for this install, so there's no legitimate reason for a
+            // customer to see the plaintext password on this page at all.
+            if (isset($result['data']['vnc']['password'])) {
+                unset($result['data']['vnc']['password']);
+            }
+            if (isset($result['data']['vnc']['wss'])) {
+                unset($result['data']['vnc']['wss']);
+            }
+
+            $vf->output(['success' => true, 'data' => $result, 'confirmedEnabled' => $confirmedEnabled], true, true, 200);
             break;
 
             // =================================================================

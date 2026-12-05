@@ -25,23 +25,38 @@
                     <span id="vf-status-badge" class="vf-badge"></span>
                 </div>
                 <div class="vf-dash-quick-actions">
-                    <button id="vf-login-button" onclick="vfLoginAsServerOwner('{$serviceid}','{$systemURL}',true)" type="button" class="btn btn-primary btn-sm d-flex align-items-center">
-                        <span id="vf-login-button-spinner" class="spinner-border spinner-border-sm text-light vf-spinner-margin" style="display:none;"></span>
-                        Login to Control Panel
-                    </button>
-                    <button id="vf-vnc-button" onclick="vfOpenVnc('{$serviceid}','{$systemURL}')" type="button" class="btn btn-outline-secondary btn-sm d-flex align-items-center" title="Access your server's console directly in your browser. The server must be running for VNC access.">
-                        <span id="vf-vnc-spinner" class="spinner-border spinner-border-sm vf-spinner-margin" style="display:none;"></span>
+                    {* Disabled by default (fail-closed) until vfApplyVncState()
+                       confirms data.vncEnabled from the first serverData load — avoids a
+                       flash of an enabled-looking button before we actually know. *}
+                    <button id="vf-vnc-button" onclick="vfOpenVnc('{$serviceid}','{$systemURL}')" type="button" class="btn btn-primary btn-sm d-flex align-items-center vf-vnc-open-btn" title="Checking VNC status…" disabled>
+                        <span id="vf-vnc-spinner" class="spinner-border spinner-border-sm vf-spinner-margin vf-vnc-open-spinner" style="display:none;"></span>
                         Open Console
                     </button>
-                    <button id="vf-mask-ips-btn" type="button" class="btn btn-sm btn-outline-secondary vf-mask-ips-btn" onclick="vfToggleIpMask()" title="Hide IPs and rDNS hostnames for screenshots">
+                    <button id="vf-mask-ips-btn" type="button" class="btn btn-sm vf-btn-outline-secondary vf-mask-ips-btn" onclick="vfToggleIpMask()" title="Hide IPs and rDNS hostnames for screenshots">
                         <span id="vf-mask-ips-label">Mask Sensitive</span>
                     </button>
                 </div>
             </div>
 
             <div id="vf-login-error" class="alert alert-danger mt-2 mb-0" style="display:none;"></div>
-            <div id="vf-vnc-alert" class="alert mt-2 mb-0" style="display: none;"></div>
-            <p class="mb-0 mt-2 vf-small text-muted">Login opens VirtFusion in a new tab. Trouble? <a href="#" onclick="vfLoginAsServerOwner('{$serviceid}','{$systemURL}',false); return false;">Open in this tab instead</a>.</p>
+            <div id="vf-vnc-alert" class="alert mt-2 mb-0 vf-vnc-open-alert" style="display: none;"></div>
+            {* De-emphasized on purpose — everything a customer needs should be
+               doable from this panel; direct control panel access is a
+               fallback, not a primary action, so it's a plain text link (still
+               a real <button> — .btn-link keeps it a proper form control so
+               the loading/disabled state in vfLoginAsServerOwner() still
+               works — not a styled button) tucked into the small-print line
+               rather than sitting in the header's main action row.
+               Client-facing copy never names the underlying platform — it's
+               always "Control Panel" or the branded "Optimus VMS Panel". *}
+            <p class="mb-0 mt-2 vf-small text-muted">
+                Prefer to use the VMS Control Panel directly?
+                <button id="vf-login-button" onclick="vfLoginAsServerOwner('{$serviceid}','{$systemURL}',true)" type="button" class="btn btn-link btn-sm p-0 align-baseline">
+                    <span id="vf-login-button-spinner" class="spinner-border spinner-border-sm vf-spinner-margin" style="display:none;"></span>
+                    Login to Control Panel
+                </button>
+                (opens in a new tab). Trouble? <a href="#" onclick="vfLoginAsServerOwner('{$serviceid}','{$systemURL}',false); return false;">Open in this tab instead</a>.
+            </p>
 
             {* Meta chips — populated by JS once server data loads. Holds the
                data-center chip (flag + city), OS chip, and lifetime chip. *}
@@ -61,9 +76,8 @@
         <button type="button" class="vf-tab vf-tab-active" role="tab" id="vf-tabbtn-overview" data-vf-tab="vf-tab-overview" aria-selected="true" aria-controls="vf-tab-overview">Overview</button>
         <button type="button" class="vf-tab" role="tab" id="vf-tabbtn-power" data-vf-tab="vf-tab-power" aria-selected="false" aria-controls="vf-tab-power">Power &amp; Rebuild</button>
         <button type="button" class="vf-tab" role="tab" id="vf-tabbtn-performance" data-vf-tab="vf-tab-performance" aria-selected="false" aria-controls="vf-tab-performance">Performance</button>
-        {if $rdnsEnabled}
+        <button type="button" class="vf-tab" role="tab" id="vf-tabbtn-vnc" data-vf-tab="vf-tab-vnc" aria-selected="false" aria-controls="vf-tab-vnc">VNC</button>
         <button type="button" class="vf-tab" role="tab" id="vf-tabbtn-network" data-vf-tab="vf-tab-network" aria-selected="false" aria-controls="vf-tab-network">Network</button>
-        {/if}
         <button type="button" class="vf-tab" role="tab" id="vf-tabbtn-manage" data-vf-tab="vf-tab-manage" aria-selected="false" aria-controls="vf-tab-manage">Manage</button>
         {if $selfServiceMode > 0}
         <button type="button" class="vf-tab" role="tab" id="vf-tabbtn-selfservice" data-vf-tab="vf-tab-selfservice" aria-selected="false" aria-controls="vf-tab-selfservice">Self-Service</button>
@@ -107,16 +121,12 @@
                 </div>
                 <div id="vf-server-info-loader-container">
                     <div id="vf-server-info-loader">
-                        <div class="row">
-                            <div class="col-md-6">
-                                <div class="vf-skeleton vf-skeleton-line vf-skeleton-line-medium"></div>
-                                <div class="vf-skeleton vf-skeleton-line vf-skeleton-line-short"></div>
+                        <div class="vf-overview-cols">
+                            <div class="vf-overview-col">
                                 <div class="vf-skeleton vf-skeleton-line vf-skeleton-line-medium"></div>
                                 <div class="vf-skeleton vf-skeleton-line vf-skeleton-line-short"></div>
                             </div>
-                            <div class="col-md-6">
-                                <div class="vf-skeleton vf-skeleton-line vf-skeleton-line-medium"></div>
-                                <div class="vf-skeleton vf-skeleton-line vf-skeleton-line-short"></div>
+                            <div class="vf-overview-col">
                                 <div class="vf-skeleton vf-skeleton-line vf-skeleton-line-medium"></div>
                                 <div class="vf-skeleton vf-skeleton-line vf-skeleton-line-short"></div>
                             </div>
@@ -128,59 +138,76 @@
                     <div class="alert alert-warning mb-0">Information unavailable. Try again later.</div>
                 </div>
 
-                <div id="vf-server-info" class="row mb-2">
-                    <div class="col-12">
-                        <div class="row">
-                            <div class="col-md-6">
-                                <div class="row p-1">
-                                    <div class="col-xs-4 col-4 text-right vf-bold">Name:</div>
-                                    <div class="col-xs-8 col-8">
-                                        <div class="vf-rename-row">
-                                            <input type="text" id="vf-rename-input" class="form-control form-control-sm vf-rename-input-field vf-sensitive" maxlength="63" placeholder="Server name">
-                                            <button id="vf-randomise-btn" onclick="vfShowNameDropdown('{$serviceid}','{$systemURL}')" type="button" class="btn btn-sm btn-outline-secondary vf-rename-btn-randomise" title="Randomise">&#x21bb;</button>
-                                            <button id="vf-rename-save" onclick="vfRenameServer('{$serviceid}','{$systemURL}')" type="button" class="btn btn-sm btn-primary vf-rename-btn-save">Save</button>
-                                        </div>
-                                        <div id="vf-name-dropdown" style="display:none;"></div>
-                                        <div id="vf-rename-alert" class="mt-1" style="display:none;"></div>
+                {* Memory/CPU/Storage/Traffic deliberately live only in the Resources
+                   panel below (and Traffic/Filesystem get real progress bars there) —
+                   showing the same four numbers twice in adjacent panels was pure
+                   duplication, not two different views of anything. This section stays
+                   focused on server identity: name + hostname in the heading block
+                   above, IPv4/IPv6 in the grid below, reusing the Resources panel's
+                   own row markup (.vf-resource-item, bold label left / value right)
+                   so the two panels look and feel consistent.
+
+                   The 2-column split (.vf-overview-cols, plain flexbox) lives on an
+                   INNER div, not on #vf-server-info itself — vfServerData() toggles
+                   #vf-server-info via jQuery .show()/.hide(), which sets an inline
+                   style="display: block" that would silently override any
+                   display:flex/grid placed directly on that same element (inline
+                   styles beat any class rule). Same reason Resources' own .row/
+                   .col-md-6 split lives on an inner div under #vf-resources-panel,
+                   not on the toggled panel element itself. *}
+                <div id="vf-server-info" class="mb-2">
+                  <div class="vf-overview-cols">
+                    <div class="vf-overview-col">
+                        <div class="vf-resource-item mb-3">
+                            <div class="d-flex justify-content-between mb-1">
+                                <span class="vf-bold vf-row-label"><svg class="vf-row-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"></rect><path d="M8 21h8M12 17v4"></path></svg>Name</span>
+                                <span class="text-right">
+                                    {* View mode (default) — plain text + pencil icon. Switches to the
+                                       input row below only when the customer clicks to edit, so a
+                                       field they're not touching doesn't look like an open text box. *}
+                                    <div class="vf-inline-edit" id="vf-rename-view">
+                                        <span class="vf-inline-edit-value vf-sensitive" id="vf-rename-display"></span>
+                                        <button type="button" class="vf-inline-edit-btn" id="vf-rename-edit-btn" title="Edit name" aria-label="Edit name">
+                                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>
+                                        </button>
                                     </div>
-                                </div>
-                                <div class="row p-1">
-                                    <div class="col-xs-4 col-4 text-right vf-bold">Hostname:</div>
-                                    <div class="col-xs-8 col-8 vf-sensitive" id="vf-data-server-hostname"></div>
-                                </div>
-                                <div class="row p-1">
-                                    <div class="col-xs-4 col-4 text-right vf-bold">Memory:</div>
-                                    <div class="col-xs-8 col-8" id="vf-data-server-memory"></div>
-                                </div>
-                                <div class="row p-1">
-                                    <div class="col-xs-4 col-4 text-right vf-bold">CPU:</div>
-                                    <div class="col-xs-8 col-8" id="vf-data-server-cpu"></div>
-                                </div>
+                                    <div class="vf-rename-row" id="vf-rename-edit-row" style="display:none;">
+                                        <input type="text" id="vf-rename-input" class="form-control form-control-sm vf-rename-input-field vf-sensitive" maxlength="63" placeholder="Server name">
+                                        <button id="vf-randomise-btn" onclick="vfShowNameDropdown('{$serviceid}','{$systemURL}')" type="button" class="btn btn-sm vf-btn-outline-secondary vf-rename-btn-randomise" title="Randomise">&#x21bb;</button>
+                                        <button id="vf-rename-save" onclick="vfRenameServer('{$serviceid}','{$systemURL}')" type="button" class="btn btn-sm btn-primary vf-rename-btn-save">Save</button>
+                                        <button id="vf-rename-cancel" type="button" class="btn btn-sm btn-link vf-rename-btn-cancel">Cancel</button>
+                                    </div>
+                                    <div id="vf-name-dropdown" style="display:none;"></div>
+                                    <div id="vf-rename-alert" class="mt-1" style="display:none;"></div>
+                                </span>
                             </div>
-                            <div class="col-md-6">
-                                <div class="row p-1">
-                                    <div class="col-xs-4 col-4 text-right vf-bold">IPv4:</div>
-                                    <div class="col-xs-8 col-8" id="vf-data-server-ipv4"></div>
-                                </div>
-                                <div class="row p-1">
-                                    <div class="col-xs-4 col-4 text-right vf-bold">IPv6:</div>
-                                    <div class="col-xs-8 col-8" id="vf-data-server-ipv6"></div>
-                                </div>
-                                <div class="row p-1">
-                                    <div class="col-xs-4 col-4 text-right vf-bold">Storage:</div>
-                                    <div class="col-xs-8 col-8" id="vf-data-server-storage"></div>
-                                </div>
-                                <div class="row p-1">
-                                    <div class="col-xs-4 col-4 text-right vf-bold">Traffic:</div>
-                                    <div class="col-xs-8 col-8">
-                                        <span id="vf-data-server-traffic-used"></span>
-                                        <span id="vf-data-server-traffic-sep"> / </span>
-                                        <span id="vf-data-server-traffic"></span>
-                                    </div>
-                                </div>
+                        </div>
+                        <div class="vf-resource-item mb-3">
+                            <div class="d-flex justify-content-between mb-1">
+                                <span class="vf-bold vf-row-label"><svg class="vf-row-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v16H4z"></path><path d="M4 9h16M9 9v11"></path></svg>Hostname</span>
+                                <span class="vf-sensitive" id="vf-data-server-hostname"></span>
                             </div>
                         </div>
                     </div>
+                    <div class="vf-overview-col">
+                        <div class="vf-resource-item mb-3">
+                            <div class="d-flex justify-content-between mb-1">
+                                <span class="vf-bold vf-row-label"><svg class="vf-row-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18Z"></path></svg>IPv4</span>
+                                <span id="vf-data-server-ipv4"></span>
+                            </div>
+                        </div>
+                        <div class="vf-resource-item mb-3">
+                            <div class="d-flex justify-content-between mb-1">
+                                <span class="vf-bold vf-row-label"><svg class="vf-row-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18Z"></path></svg>IPv6</span>
+                                <span id="vf-data-server-ipv6"></span>
+                            </div>
+                            {* Shown instead of a bare "-" when no IPv6 is assigned — same
+                               "maybe available" vs. "not assigned" message the Network tab
+                               uses, see vfRenderNetworkInfo()'s ipv6BlocksExist handling. *}
+                            <div id="vf-data-server-ipv6-empty" class="vf-small text-muted" style="display:none;"></div>
+                        </div>
+                    </div>
+                  </div>
                 </div>
             </div>
         </div>
@@ -195,19 +222,19 @@
                     <div class="col-md-6">
                         <div class="vf-resource-item mb-3">
                             <div class="d-flex justify-content-between mb-1">
-                                <span class="vf-bold">Memory</span>
+                                <span class="vf-bold vf-row-label"><svg class="vf-row-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"></rect><path d="M9 9h6v6H9z"></path></svg>Memory</span>
                                 <span id="vf-res-memory"></span>
                             </div>
                         </div>
                         <div class="vf-resource-item mb-3">
                             <div class="d-flex justify-content-between mb-1">
-                                <span class="vf-bold">CPU Cores</span>
+                                <span class="vf-bold vf-row-label"><svg class="vf-row-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="1"></rect><path d="M2 9h4M2 15h4M18 9h4M18 15h4M9 2v4M15 2v4M9 18v4M15 18v4"></path></svg>CPU Cores</span>
                                 <span id="vf-res-cpu"></span>
                             </div>
                         </div>
                         <div class="vf-resource-item mb-3">
                             <div class="d-flex justify-content-between mb-1">
-                                <span class="vf-bold">Storage</span>
+                                <span class="vf-bold vf-row-label"><svg class="vf-row-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"></ellipse><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"></path></svg>Storage</span>
                                 <span id="vf-res-storage"></span>
                             </div>
                         </div>
@@ -215,24 +242,26 @@
                     <div class="col-md-6">
                         <div class="vf-resource-item mb-3">
                             <div class="d-flex justify-content-between mb-1">
-                                <span class="vf-bold">Traffic</span>
+                                <span class="vf-bold vf-row-label"><svg class="vf-row-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17V3M7 3 4 6M7 3l3 3"></path><path d="M17 7v14M17 21l3-3M17 21l-3-3"></path></svg>Traffic</span>
                                 <span id="vf-res-traffic"></span>
                             </div>
                             <div class="progress" style="height: 8px;">
                                 <div id="vf-res-traffic-bar" class="progress-bar" role="progressbar" style="width: 0%"></div>
                             </div>
                         </div>
-                    </div>
-                </div>
 
-                {* Filesystem usage — only renders when qemu-guest-agent is running on
-                   the guest. vfRenderFilesystems() shows or hides the section based
-                   on whether remoteState.agent.fsinfo came back populated. *}
-                <div id="vf-fs-section" class="mt-4" style="display:none;">
-                    <hr>
-                    <h5 class="vf-bold mb-3">Filesystem Usage</h5>
-                    <div id="vf-fs-container"></div>
-                    <p class="vf-small text-muted mt-2 mb-0">Reported by qemu-guest-agent inside the VM. Install <code>qemu-guest-agent</code> if no filesystems show.</p>
+                        {* Filesystem usage grouped with Traffic (not a separate
+                           section below) — both are the same kind of metric,
+                           "how much of my quota am I using," just for different
+                           resources. Only renders when qemu-guest-agent is
+                           running on the guest; vfRenderFilesystems() shows or
+                           hides this based on whether remoteState.agent.fsinfo
+                           came back populated. *}
+                        <div id="vf-fs-section" class="mt-3" style="display:none;">
+                            <div id="vf-fs-container" class="mt-1"></div>
+                            <p class="vf-small text-muted mt-1 mb-0">Reported by qemu-guest-agent inside the VM. Install <code>qemu-guest-agent</code> if no filesystems show.</p>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -308,32 +337,50 @@
                 <div id="vf-rebuild-warning" class="alert alert-warning">
                     <strong>Warning:</strong> Rebuilding your server will erase all data on the server and reinstall the operating system. This action cannot be undone.
                 </div>
-                <input type="hidden" id="vf-rebuild-os" value="">
-                <div class="form-group mb-3">
-                    <label for="vf-rebuild-hostname">Hostname</label>
-                    <input type="text" id="vf-rebuild-hostname" class="form-control" placeholder="e.g. vps1.example.com" maxlength="253">
-                    <small class="form-text text-muted" id="vf-rebuild-hostname-hint"></small>
+
+                {* Collapsed by default for a genuine rebuild (destructive — an
+                   extra deliberate click before the full form even appears is
+                   worth the friction here) — vfApplyProvisioningState() shows
+                   the form immediately instead when the server has never been
+                   built, where this IS the primary reason the customer is on
+                   this tab and there's nothing to lose yet. *}
+                <div id="vf-rebuild-trigger-row">
+                    <button id="vf-rebuild-trigger-btn" onclick="vfShowRebuildForm()" type="button" class="btn btn-danger">
+                        Rebuild Now
+                    </button>
                 </div>
-                <div class="form-group mb-3">
-                    <label>Operating System</label>
-                    <input type="text" id="vf-os-search" class="form-control vf-os-search" placeholder="Search templates...">
+
+                <div id="vf-rebuild-form" style="display:none;">
+                    <input type="hidden" id="vf-rebuild-os" value="">
+                    <div class="form-group mb-3">
+                        <label for="vf-rebuild-hostname">Hostname</label>
+                        <input type="text" id="vf-rebuild-hostname" class="form-control" placeholder="e.g. vps1.example.com" maxlength="253">
+                        <small class="form-text text-muted" id="vf-rebuild-hostname-hint"></small>
+                    </div>
+                    <div class="form-group mb-3">
+                        <label>Operating System</label>
+                        <input type="text" id="vf-os-search" class="form-control vf-os-search" placeholder="Search templates...">
+                    </div>
+                    <div id="vf-os-gallery-loader" class="mb-3">
+                        <div class="vf-skeleton" style="height:120px;"></div>
+                    </div>
+                    <div id="vf-os-gallery" class="mb-3" style="display:none;"></div>
+                    <div id="vf-os-details" class="mb-3" style="display:none;"></div>
+                    <div class="form-group mb-3">
+                        <label>SSH Key <span class="text-muted">(optional)</span></label>
+                        <select id="vf-rebuild-ssh" class="form-control mb-2">
+                            <option value="">No SSH key</option>
+                        </select>
+                        <textarea id="vf-rebuild-ssh-paste" class="form-control" rows="2" placeholder="…or paste a new public key (ssh-ed25519, ssh-rsa, ecdsa-sha2-…)"></textarea>
+                    </div>
+                    <div class="vf-power-buttons">
+                        <button id="vf-rebuild-button" onclick="vfRebuildServer('{$serviceid}','{$systemURL}')" type="button" class="btn btn-danger text-uppercase d-flex align-items-center">
+                            <span id="vf-rebuild-spinner" class="spinner-border spinner-border-sm vf-spinner-margin" style="display:none;"></span>
+                            <span id="vf-rebuild-btn-label">Rebuild Server</span>
+                        </button>
+                        <button id="vf-rebuild-form-cancel" onclick="vfHideRebuildForm()" type="button" class="btn btn-link">Cancel</button>
+                    </div>
                 </div>
-                <div id="vf-os-gallery-loader" class="mb-3">
-                    <div class="vf-skeleton" style="height:120px;"></div>
-                </div>
-                <div id="vf-os-gallery" class="mb-3" style="display:none;"></div>
-                <div id="vf-os-details" class="mb-3" style="display:none;"></div>
-                <div class="form-group mb-3">
-                    <label>SSH Key <span class="text-muted">(optional)</span></label>
-                    <select id="vf-rebuild-ssh" class="form-control mb-2">
-                        <option value="">No SSH key</option>
-                    </select>
-                    <textarea id="vf-rebuild-ssh-paste" class="form-control" rows="2" placeholder="…or paste a new public key (ssh-ed25519, ssh-rsa, ecdsa-sha2-…)"></textarea>
-                </div>
-                <button id="vf-rebuild-button" onclick="vfRebuildServer('{$serviceid}','{$systemURL}')" type="button" class="btn btn-danger text-uppercase d-flex align-items-center">
-                    <span id="vf-rebuild-spinner" class="spinner-border spinner-border-sm vf-spinner-margin" style="display:none;"></span>
-                    <span id="vf-rebuild-btn-label">Rebuild Server</span>
-                </button>
                 <script>vfLoadOsTemplates('{$serviceid}', '{$systemURL}'); vfLoadRebuildSshKeys('{$serviceid}', '{$systemURL}');</script>
             </div>
         </div>
@@ -385,7 +432,7 @@
                             <div class="vf-live-bar"><div id="vf-live-cpu-bar" class="vf-live-bar-fill" style="width:0%;"></div></div>
                             <div class="d-flex justify-content-between vf-small mt-1">
                                 <span id="vf-live-cpu-pct">-</span>
-                                <span class="text-muted">load</span>
+                                <span id="vf-live-cpu-cores" class="text-muted">load</span>
                             </div>
                         </div>
                     </div>
@@ -416,10 +463,105 @@
 
     </div>
 
-    {if $rdnsEnabled}
+    {* ================================ VNC tab ================================ *}
+    <div class="vf-tab-pane" id="vf-tab-vnc" role="tabpanel" aria-labelledby="vf-tabbtn-vnc" style="display:none;">
+
+        <div id="vf-sec-vnc" class="panel card panel-default mb-2">
+            <div class="panel-heading card-header">
+                <h3 class="panel-title card-title m-0">
+                    VNC Console
+                    <span id="vf-vnc-status-badge" class="vf-badge" style="float:right;"></span>
+                </h3>
+            </div>
+            <div class="panel-body card-body p-4">
+                <p class="vf-small text-muted mb-3">Virtual Network Computing (VNC) lets you connect to your server as if you were sitting in front of it — useful for troubleshooting or installing from mounted media. Enable it below, then open the console.</p>
+                <div id="vf-vnc-tab-alert" class="alert vf-vnc-open-alert" style="display:none;"></div>
+
+                <div id="vf-vnc-disabled-panel">
+                    <button id="vf-vnc-enable-btn" onclick="vfToggleVncTab('{$serviceid}','{$systemURL}',true)" type="button" class="btn btn-primary d-flex align-items-center">
+                        <span id="vf-vnc-enable-spinner" class="spinner-border spinner-border-sm vf-spinner-margin" style="display:none;"></span>
+                        Enable VNC Access
+                    </button>
+                </div>
+
+                <div id="vf-vnc-enabled-panel" style="display:none;">
+                    {* No IP/Port/Password shown here on purpose — direct
+                       external VNC client login is blocked at the network
+                       level for this install, so exposing the plaintext
+                       password would serve no purpose except risk. The
+                       browser console below is the only supported way in. *}
+                    <div class="vf-power-buttons">
+                        <button id="vf-vnc-open-btn" onclick="vfOpenVnc('{$serviceid}','{$systemURL}')" type="button" class="btn btn-primary d-flex align-items-center vf-vnc-open-btn">
+                            <span id="vf-vnc-open-spinner" class="spinner-border spinner-border-sm vf-spinner-margin vf-vnc-open-spinner" style="display:none;"></span>
+                            Open Console
+                        </button>
+                        <button id="vf-vnc-disable-btn" onclick="vfToggleVncTab('{$serviceid}','{$systemURL}',false)" type="button" class="btn vf-btn-outline-danger d-flex align-items-center">
+                            <span id="vf-vnc-disable-spinner" class="spinner-border spinner-border-sm vf-spinner-margin" style="display:none;"></span>
+                            Disable VNC Access
+                        </button>
+                    </div>
+                </div>
+                {* No lazy-load script here — unlike Reverse DNS/Self-Service,
+                   this tab's only state (enabled/disabled) is already
+                   carried by data.vncEnabled on the regular serverData
+                   response (see vfApplyVncState in module.js), so it's
+                   already correct the moment the page loads, no matter
+                   which tab is active. *}
+            </div>
+        </div>
+
+    </div>
+
     {* =============================== Network tab ============================ *}
     <div class="vf-tab-pane" id="vf-tab-network" role="tabpanel" aria-labelledby="vf-tabbtn-network" style="display:none;">
 
+        {* Network Panel — interface identity + per-IP detail, populated by
+           vfRenderNetworkInfo() from the same serverData call the Overview
+           tab uses (see networkDetail in ServerResource::process()). *}
+        <div id="vf-sec-network" class="panel card panel-default mb-2">
+            <div class="panel-heading card-header">
+                <h3 class="panel-title card-title m-0">Network</h3>
+            </div>
+            <div class="panel-body card-body p-4">
+                <div class="row mb-3">
+                    <div class="col-md-6">
+                        <div class="row p-1">
+                            <div class="col-xs-4 col-4 text-right vf-bold">Interface:</div>
+                            <div class="col-xs-8 col-8" id="vf-net-interface"></div>
+                        </div>
+                        <div class="row p-1">
+                            <div class="col-xs-4 col-4 text-right vf-bold">MAC:</div>
+                            <div class="col-xs-8 col-8" id="vf-net-mac"></div>
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="row p-1">
+                            <div class="col-xs-4 col-4 text-right vf-bold">Type:</div>
+                            <div class="col-xs-8 col-8" id="vf-net-type"></div>
+                        </div>
+                        <div class="row p-1">
+                            <div class="col-xs-4 col-4 text-right vf-bold">Speed:</div>
+                            <div class="col-xs-8 col-8"><span id="vf-net-speed-in"></span> in / <span id="vf-net-speed-out"></span> out</div>
+                        </div>
+                    </div>
+                </div>
+
+                <h5 class="vf-bold mb-2">IPv4 Addresses</h5>
+                <div class="table-responsive mb-4">
+                    <table class="table table-sm">
+                        <thead>
+                            <tr><th>Address</th><th>Gateway</th><th>Netmask</th><th>Resolvers</th><th>RDNS</th></tr>
+                        </thead>
+                        <tbody id="vf-net-ipv4-table"></tbody>
+                    </table>
+                </div>
+
+                <h5 class="vf-bold mb-2">IPv6</h5>
+                <div id="vf-net-ipv6-section"></div>
+            </div>
+        </div>
+
+        {if $rdnsEnabled}
         {* Reverse DNS Panel *}
         <div id="vf-sec-rdns" class="panel card panel-default mb-2">
             <div class="panel-heading card-header">
@@ -439,9 +581,9 @@
                 </script>
             </div>
         </div>
+        {/if}
 
     </div>
-    {/if}
 
     {* ================================ Manage tab ============================= *}
     <div class="vf-tab-pane" id="vf-tab-manage" role="tabpanel" aria-labelledby="vf-tabbtn-manage" style="display:none;">

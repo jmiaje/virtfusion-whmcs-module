@@ -107,6 +107,22 @@ class ServerResource
                 'ipv6Unformatted' => [],
                 'mac' => '-',
             ],
+            // Fuller network info for the client-area Network tab, matching
+            // what VirtFusion's own panel shows — interface identity/speed
+            // plus per-IP gateway/netmask/resolvers/RDNS. primaryNetwork
+            // above stays untouched (still just address strings) since
+            // other consumers (Overview tab IP rows) only need those.
+            'networkDetail' => [
+                'interface' => '-',
+                'type' => '-',
+                'mac' => '-',
+                // 0 = unmetered/unlimited (VirtFusion returns 0 when no
+                // speed cap is configured at the package level).
+                'speedInMbps' => 0,
+                'speedOutMbps' => 0,
+                'ipv4' => [],
+                'ipv6' => [],
+            ],
             'vncEnabled' => isset($server['vnc']['enabled']) ? (bool) $server['vnc']['enabled'] : false,
             'memoryRaw' => isset($server['settings']['resources']['memory']) ? (int) $server['settings']['resources']['memory'] : 0,
             'cpuRaw' => isset($server['settings']['resources']['cpuCores']) ? (int) $server['settings']['resources']['cpuCores'] : 0,
@@ -161,22 +177,50 @@ class ServerResource
         if (array_key_exists('network', $server)) {
             if (array_key_exists('interfaces', $server['network'])) {
                 if (count($server['network']['interfaces'])) {
+                    $iface = $server['network']['interfaces'][0];
 
-                    if (isset($server['network']['interfaces'][0]['mac'])) {
-                        $data['primaryNetwork']['mac'] = $server['network']['interfaces'][0]['mac'];
+                    if (isset($iface['mac'])) {
+                        $data['primaryNetwork']['mac'] = $iface['mac'];
+                        $data['networkDetail']['mac'] = $iface['mac'];
                     }
+                    $data['networkDetail']['interface'] = $iface['name'] ?? '-';
+                    $data['networkDetail']['type'] = $iface['type'] ?? '-';
+                    // inAverage/outAverage are Mbps caps; 0 means uncapped.
+                    $data['networkDetail']['speedInMbps'] = (int) ($iface['inAverage'] ?? 0);
+                    $data['networkDetail']['speedOutMbps'] = (int) ($iface['outAverage'] ?? 0);
 
-                    if (isset($server['network']['interfaces'][0]['ipv4']) && count($server['network']['interfaces'][0]['ipv4'])) {
+                    if (isset($iface['ipv4']) && count($iface['ipv4'])) {
                         $data['primaryNetwork']['ipv4'] = [];
-                        foreach ($server['network']['interfaces'][0]['ipv4'] as $ip) {
+                        foreach ($iface['ipv4'] as $ip) {
                             $data['primaryNetwork']['ipv4'][] = $ip['address'];
+                            $data['networkDetail']['ipv4'][] = [
+                                'address' => $ip['address'] ?? '-',
+                                'gateway' => $ip['gateway'] ?? '-',
+                                'netmask' => $ip['netmask'] ?? '-',
+                                'resolver1' => $ip['resolver1'] ?? '-',
+                                'resolver2' => $ip['resolver2'] ?? '-',
+                                'rdns' => $ip['rdns'] ?? '-',
+                            ];
                         }
                     }
 
-                    if (isset($server['network']['interfaces'][0]['ipv6']) && count($server['network']['interfaces'][0]['ipv6'])) {
+                    if (isset($iface['ipv6']) && count($iface['ipv6'])) {
                         $data['primaryNetwork']['ipv6'] = [];
-                        foreach ($server['network']['interfaces'][0]['ipv6'] as $ip) {
+                        foreach ($iface['ipv6'] as $ip) {
                             $data['primaryNetwork']['ipv6'][] = $ip['subnet'] . '/' . $ip['cidr'];
+                            $data['networkDetail']['ipv6'][] = [
+                                'subnet' => $ip['subnet'] ?? '-',
+                                'cidr' => $ip['cidr'] ?? null,
+                                'gateway' => $ip['gateway'] ?? '-',
+                                'resolver1' => $ip['resolver1'] ?? '-',
+                                'resolver2' => $ip['resolver2'] ?? '-',
+                                // Whether this /64 (or whatever block size) is
+                                // out of individually-assignable addresses —
+                                // not a signal about IPv6 availability in
+                                // general (VirtFusion's API exposes no such
+                                // flag; see CLAUDE.md's Network tab note).
+                                'exhausted' => (bool) ($ip['exhausted'] ?? false),
+                            ];
                         }
                     }
                 }

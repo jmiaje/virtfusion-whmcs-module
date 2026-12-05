@@ -785,10 +785,22 @@ class Module
                 return false;
             }
 
-            // Body param is "vnc" — NOT "enabled". The API silently no-ops
-            // an unknown key, which is why earlier toggle clicks appeared to
-            // do nothing. Confirmed against the official endpoint signature.
-            $ctx['request']->addOption(CURLOPT_POSTFIELDS, json_encode(['vnc' => (bool) $enabled]));
+            // VirtFusion's own OpenAPI schema for POST /servers/{id}/vnc
+            // documents the body as {action: "enable"|"disable"} (a string
+            // enum) — NOT a {vnc: bool} or {enabled: bool} flag. A previous
+            // version of this code sent {vnc: bool} based on a claim it had
+            // been "confirmed against the official endpoint signature,"
+            // which doesn't match the vendored spec and, empirically,
+            // didn't reliably enable VNC either (VirtFusion likely just
+            // silently ignores the unrecognised key and returns 200 without
+            // changing anything). Send both conventions — the documented
+            // `action` string plus the legacy `vnc` boolean — so whichever
+            // one a given VirtFusion version actually reads, the request
+            // still carries the right instruction either way.
+            $ctx['request']->addOption(CURLOPT_POSTFIELDS, json_encode([
+                'action' => $enabled ? 'enable' : 'disable',
+                'vnc' => (bool) $enabled,
+            ]));
             $data = $ctx['request']->post($ctx['cp']['url'] . '/servers/' . $ctx['serverId'] . '/vnc');
             Log::insert(__FUNCTION__, $ctx['request']->getRequestInfo(), $data);
 
@@ -1541,6 +1553,74 @@ class Module
         }
 
         return $this->catalogueCp;
+    }
+
+    /**
+     * Best-effort, account-wide check for whether ANY enabled IPv6 block
+     * with free capacity exists on this VirtFusion install.
+     *
+     * IMPORTANT CAVEAT: VirtFusion's `/connectivity/ipblocks` listing has no
+     * field associating a block with a specific hypervisor group (confirmed
+     * against the OpenAPI schema — blocks only carry an admin-chosen free-text
+     * `name`, e.g. "V6 For BHV 1,3", not a queryable relation). So this can
+     * only ever answer "does IPv6 exist ANYWHERE on this install", not "is it
+     * available for THIS server's specific hypervisor group" the way
+     * VirtFusion's own panel's "IPv6 Availability" banner does. Callers must
+     * phrase this as a soft "may be available" hint, never a guarantee, and
+     * there is no self-service attach/enable endpoint to pair it with — see
+     * the Network tab note in CLAUDE.md.
+     *
+     * Cached 10 min (account-wide capacity changes rarely) under a fixed key
+     * — there is no per-server variant of this call.
+     *
+     * @return bool
+     */
+    public function checkIpv6BlocksExist(): bool
+    {
+        try {
+            $cacheKey = 'ipv6blocks:any';
+            $cached = Cache::get($cacheKey);
+            if ($cached !== null) {
+                return (bool) $cached;
+            }
+
+            $cp = $this->getCatalogueCp();
+            if (! $cp) {
+                return false;
+            }
+
+            $request = $this->initCurl($cp['token']);
+            $data = $request->get($cp['url'] . '/connectivity/ipblocks?results=200');
+            Log::insert(__FUNCTION__, $request->getRequestInfo(), $data);
+
+            if ($request->getRequestInfo('http_code') != 200) {
+                return false;
+            }
+
+            $decoded = json_decode($data, true);
+            $blocks = $decoded['data'] ?? [];
+            $exists = false;
+            if (is_array($blocks)) {
+                foreach ($blocks as $block) {
+                    if (empty($block['enabled'])) {
+                        continue;
+                    }
+                    $ipv6 = $block['ipv6'] ?? [];
+                    if ((int) ($ipv6['freeTotal'] ?? 0) > 0 || (int) ($ipv6['freeGenerated'] ?? 0) > 0) {
+                        $exists = true;
+                        break;
+                    }
+                }
+            }
+
+            Cache::set($cacheKey, $exists, 600);
+
+            return $exists;
+        } catch (\Throwable $e) {
+            Log::insert(__FUNCTION__, [], $e->getMessage());
+
+            return false;
+        }
     }
 
     /**

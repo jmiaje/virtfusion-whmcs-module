@@ -25,7 +25,6 @@
  *   AfterModuleCreate           — Stock refresh + order auto-accept after a VPS provisions
  *   AfterModuleTerminate        — Stock refresh after a VPS is destroyed
  *   ClientAreaPageCart          — Lazy per-product stock refresh during the order flow
- *   ShoppingCartValidateCheckout — blocks checkout until OS is selected
  *   ClientAreaFooterOutput      — injects the OS/SSH-key gallery on order form
  *
  * FAILURE SEMANTICS
@@ -282,65 +281,6 @@ add_hook('ClientAreaPageCart', 1, function ($vars) {
     }
 
     return null;
-});
-
-/**
- * Shopping Cart Validation Hook
- *
- * Validates that an operating system has been selected before checkout
- * for all VirtFusion products in the cart.
- */
-add_hook('ShoppingCartValidateCheckout', 1, function ($vars) {
-    $errors = [];
-
-    try {
-        if (! isset($_SESSION['cart']['products']) || ! is_array($_SESSION['cart']['products'])) {
-            return $errors;
-        }
-
-        foreach ($_SESSION['cart']['products'] as $key => $product) {
-            $pid = $product['pid'] ?? null;
-            if (! $pid) {
-                continue;
-            }
-
-            $dbProduct = Capsule::table('tblproducts')
-                ->where('id', $pid)
-                ->where('servertype', 'VirtFusionDirect')
-                ->first();
-
-            if (! $dbProduct) {
-                continue;
-            }
-
-            // Check if Initial Operating System custom field has a value
-            if (isset($product['customfields']) && is_array($product['customfields'])) {
-                $osSelected = false;
-                $customFields = Capsule::table('tblcustomfields')
-                    ->where('relid', $pid)
-                    ->where('type', 'product')
-                    ->get();
-
-                foreach ($customFields as $field) {
-                    if (strtolower(str_replace(' ', '', $field->fieldname)) === 'initialoperatingsystem') {
-                        $fieldValue = $product['customfields'][$field->id] ?? '';
-                        if (! empty($fieldValue) && is_numeric($fieldValue)) {
-                            $osSelected = true;
-                        }
-                        break;
-                    }
-                }
-
-                if (! $osSelected) {
-                    $errors[] = 'Please select an Operating System for your VPS order.';
-                }
-            }
-        }
-    } catch (Exception $e) {
-        // Don't block checkout on internal errors
-    }
-
-    return $errors;
 });
 
 /**
