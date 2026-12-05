@@ -317,10 +317,16 @@ class Module
                 $trafficReq = $this->initCurl($ctx['cp']['token']);
                 $trafficResp = $trafficReq->get($ctx['cp']['url'] . '/servers/' . $ctx['serverId'] . '/traffic');
                 if ($trafficReq->getRequestInfo('http_code') == '200') {
-                    $trafficJson = json_decode($trafficResp);
-                    $current = $trafficJson->data->monthly[0] ?? null;
-                    if ($current && isset($current->total) && is_numeric($current->total)) {
-                        $serverObj->data->trafficUsedBytes = (int) $current->total;
+                    $trafficJson = json_decode($trafficResp, true);
+                    $current = $trafficJson['data']['monthly'][0] ?? null;
+                    $direction = $serverObj->data->traffic->public->policy->direction ?? null;
+                    $counted = is_array($current) ? self::countedTrafficBytes($current, $direction) : null;
+                    if ($counted !== null) {
+                        // Only the direction(s) the server's policy counts, so "used" matches its allowance.
+                        $serverObj->data->trafficUsedBytes = $counted;
+                    }
+                    if (isset($trafficJson['data']['trafficBytesPerGb']) && is_numeric($trafficJson['data']['trafficBytesPerGb'])) {
+                        $serverObj->data->trafficBytesPerGb = (int) $trafficJson['data']['trafficBytesPerGb'];
                     }
                 }
             } catch (\Exception $e) {
@@ -824,6 +830,87 @@ class Module
 
             return false;
         }
+    }
+
+    // =========================================================================
+    // Extra Bandwidth (traffic bought on top of the package)
+    // =========================================================================
+
+    /** One unit of the "Extra Bandwidth" quantity option, in VirtFusion GB (decimal since 8.0.0): 1 TB. */
+    public const TRAFFIC_ADDON_GB_PER_UNIT = 1000;
+
+    /**
+     * Units of extra traffic the service has bought: the "Extra Bandwidth" quantity option (or the name mapped to
+     * 'trafficAddon' in config/ConfigOptionMapping.php). Null when the product does not offer the option, so its
+     * servers keep exactly the traffic VirtFusion gives them.
+     *
+     * Unlike the "Bandwidth" option, which sets the allowance outright (custom VPS), this one adds to it, so the
+     * package keeps owning the base allowance and a package change can never lose what the customer bought.
+     */
+    public static function trafficAddonUnits(array $params): ?int
+    {
+        $value = $params['configoptions'][self::configOptionName('trafficAddon', 'Extra Bandwidth')] ?? null;
+
+        return is_numeric($value) ? max(0, (int) $value) : null;
+    }
+
+    /**
+     * Bytes of a /servers/{id}/traffic period that count against the allowance, following the server's
+     * traffic policy direction (GET /servers/{id}: traffic.public.policy.direction, VirtFusion 8.0.0+):
+     * 2 = inbound only (rx), 3 = outbound only (tx), anything else = both (total). Null without the counters.
+     *
+     * @param  array  $period  One monthly[] entry: rx, tx, total in bytes
+     */
+    public static function countedTrafficBytes(array $period, $direction): ?int
+    {
+        $key = match ((int) $direction) {
+            2 => 'rx',
+            3 => 'tx',
+            default => 'total',
+        };
+
+        return isset($period[$key]) && is_numeric($period[$key]) ? (int) $period[$key] : null;
+    }
+
+    /** The allowance with the extra traffic added, in GB. A base of 0 (unlimited) stays unlimited. */
+    public static function trafficWithAddon(int $baseGb, int $units): int
+    {
+        return $baseGb > 0 ? $baseGb + $units * self::TRAFFIC_ADDON_GB_PER_UNIT : $baseGb;
+    }
+
+    /** The WHMCS configurable option name for one of the module's keys, honouring config/ConfigOptionMapping.php. */
+    public static function configOptionName(string $key, string $default): string
+    {
+        static $custom = null;
+        if ($custom === null) {
+            $file = ROOTDIR . '/modules/servers/VirtFusionDirect/config/ConfigOptionMapping.php';
+            $custom = file_exists($file) ? (array) require $file : [];
+        }
+
+        return isset($custom[$key]) && is_string($custom[$key]) ? $custom[$key] : $default;
+    }
+
+    /**
+     * A VirtFusion package's traffic allowance in GB (0 = unlimited), or null when it cannot be read.
+     *
+     * @param  array  $cp  Control server from getCP()
+     */
+    public function packageTraffic(array $cp, int $packageId): ?int
+    {
+        try {
+            $request = $this->initCurl($cp['token']);
+            $data = json_decode((string) $request->get($cp['url'] . '/packages/' . $packageId));
+
+            if ((int) $request->getRequestInfo('http_code') === 200 && isset($data->data->traffic) && is_numeric($data->data->traffic)) {
+                return (int) $data->data->traffic;
+            }
+
+            Log::insert(__FUNCTION__, $request->getRequestInfo(), $data);
+        } catch (\Exception $e) {
+            Log::insert(__FUNCTION__, ['packageId' => $packageId], $e->getMessage());
+        }
+
+        return null;
     }
 
     // =========================================================================

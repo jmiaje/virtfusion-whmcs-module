@@ -179,6 +179,16 @@ class ModuleFunctions extends Module
                 }
             }
 
+            // Extra Bandwidth: the allowance (the "Bandwidth" option's, else the package's) plus what was bought.
+            $addonUnits = self::trafficAddonUnits($params);
+            if ($addonUnits > 0) {
+                $baseTraffic = $options['traffic'] ?? $this->packageTraffic($cp, (int) $options['packageId']);
+                if ($baseTraffic === null) {
+                    return 'Unable to read the package bandwidth from VirtFusion to add the Extra Bandwidth. Please retry.';
+                }
+                $options['traffic'] = self::trafficWithAddon((int) $baseTraffic, $addonUnits);
+            }
+
             $request = $this->initCurl($cp['token']);
             $request->addOption(CURLOPT_POSTFIELDS, json_encode($options));
 
@@ -313,7 +323,13 @@ class ModuleFunctions extends Module
                         $configOptionCustomNaming = require ROOTDIR . '/modules/servers/VirtFusionDirect/config/ConfigOptionMapping.php';
                     }
 
+                    $addonUnits = self::trafficAddonUnits($params);
+
                     foreach ($configOptionDefaultNaming as $resource => $optionName) {
+                        // With Extra Bandwidth on the product, traffic is set once below (base + extra).
+                        if ($resource === 'traffic' && $addonUnits !== null) {
+                            continue;
+                        }
                         $currentOption = array_key_exists($resource, $configOptionCustomNaming) ? $configOptionCustomNaming[$resource] : $optionName;
                         if (isset($params['configoptions'][$currentOption]) && is_numeric($params['configoptions'][$currentOption])) {
                             $value = (int) $params['configoptions'][$currentOption];
@@ -325,6 +341,26 @@ class ModuleFunctions extends Module
                                 // change, but the failure must not be silent — log it for the operator.
                                 Log::insert(__FUNCTION__ . ':modifyFailed', ['resource' => $resource, 'value' => $value], 'modifyResource returned false');
                             }
+                        }
+                    }
+
+                    // Extra Bandwidth: the package change put the server back on the package's
+                    // allowance, so add what the customer bought (also covers buying more or
+                    // less of it, which WHMCS runs as a package change). Unlike the tweaks above,
+                    // a failure here is returned: the customer would otherwise lose paid traffic.
+                    if ($addonUnits !== null) {
+                        $bandwidthOption = $configOptionCustomNaming['traffic'] ?? 'Bandwidth';
+                        $baseTraffic = isset($params['configoptions'][$bandwidthOption]) && is_numeric($params['configoptions'][$bandwidthOption])
+                            ? (int) $params['configoptions'][$bandwidthOption]
+                            : $this->packageTraffic($cp, (int) $params['configoption2']);
+
+                        if ($baseTraffic === null) {
+                            return 'The package was changed, but its bandwidth could not be read from VirtFusion to add the Extra Bandwidth. Run Change Package again.';
+                        }
+
+                        $traffic = self::trafficWithAddon($baseTraffic, $addonUnits);
+                        if ($this->modifyResource($params['serviceid'], 'traffic', $traffic) === false) {
+                            return 'The package was changed, but setting the bandwidth to ' . $traffic . ' GB (with Extra Bandwidth) failed. Run Change Package again.';
                         }
                     }
                 }

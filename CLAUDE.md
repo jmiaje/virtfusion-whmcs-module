@@ -231,7 +231,7 @@ Opt-in per product via WHMCS's native stock-control toggle (`tblproducts.stockco
 
 ### Usage Updates (daily cron)
 
-`VirtFusionDirect_UsageUpdate()` is called by the WHMCS daily cron **once per control server** and delegates to `UsageUpdater::run()`. It syncs `tblhosting` (`diskused`, `disklimit`, `bwused`, `bwlimit`, `lastupdate`).
+`VirtFusionDirect_UsageUpdate()` is called by the WHMCS daily cron **once per control server** and delegates to `UsageUpdater::run()`. It syncs `tblhosting` (`diskusage`, `disklimit`, `bwusage`, `bwlimit`, `lastupdate`; these are WHMCS's real column names, an earlier `diskused`/`bwused` made every write fail).
 
 VirtFusion exposes **no bulk usage endpoint** — traffic and disk are strictly per-server. The original implementation therefore issued one or two *serial* reads per server, the most expensive being `GET /servers/{id}?remoteState=true` (a live libvirt round-trip for qemu-agent disk stats). On a multi-thousand-VPS fleet the job ran 20+ hours and never finished. The rewrite fixes that:
 

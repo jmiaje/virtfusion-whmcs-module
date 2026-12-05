@@ -48,6 +48,12 @@ namespace WHMCS\Module\Server\VirtFusionDirect;
  */
 class ServerResource
 {
+    /** A GB figure for people: "500 GB", or "4 TB" / "1.5 TB" from 1000 GB up (VirtFusion's GB are decimal since 8.0.0). */
+    public static function formatGb(int $gb): string
+    {
+        return $gb >= 1000 ? round($gb / 1000, 2) . ' TB' : $gb . ' GB';
+    }
+
     /**
      * Normalise a VirtFusion API server response into a flat associative array.
      *
@@ -62,7 +68,7 @@ class ServerResource
 
         if (isset($server['settings']['resources']['traffic'])) {
             if ($server['settings']['resources']['traffic'] > 0) {
-                $traffic = $server['settings']['resources']['traffic'] . ' GB';
+                $traffic = self::formatGb((int) $server['settings']['resources']['traffic']);
             } else {
                 // limit=0 in VirtFusion means "no cap on this period". We
                 // surface that as "Unmetered" rather than "Unlimited" — limits
@@ -77,10 +83,15 @@ class ServerResource
         // (rather than the non-existent server.usage.traffic.used path that we
         // historically referenced) is what unblocks the "X GB / Unmetered" display
         // for unmetered plans — there IS usage to show even when there's no cap.
+        // Counted in VirtFusion's own GB (decimal since 8.0.0, binary before), the
+        // unit of the allowance, so "used of limit" compares like with like.
+        $bytesPerGb = (int) ($server['trafficBytesPerGb'] ?? $server['traffic']['bytesPerGb'] ?? 0) ?: 1073741824;
+        $trafficUsedGb = null;
         $trafficUsed = '-';
         if (isset($server['trafficUsedBytes']) && is_numeric($server['trafficUsedBytes'])) {
             $bytes = (int) $server['trafficUsedBytes'];
-            $trafficUsed = ($bytes > 0 ? round($bytes / 1073741824, 2) : 0) . ' GB';
+            $trafficUsedGb = $bytes > 0 ? round($bytes / $bytesPerGb, 2) : 0;
+            $trafficUsed = $trafficUsedGb . ' GB';
         }
 
         $data = [
@@ -128,7 +139,7 @@ class ServerResource
             'cpuRaw' => isset($server['settings']['resources']['cpuCores']) ? (int) $server['settings']['resources']['cpuCores'] : 0,
             'storageRaw' => isset($server['settings']['resources']['storage']) ? (int) $server['settings']['resources']['storage'] : 0,
             'trafficRaw' => isset($server['settings']['resources']['traffic']) ? (int) $server['settings']['resources']['traffic'] : 0,
-            'trafficUsedRaw' => isset($server['trafficUsedBytes']) ? round((int) $server['trafficUsedBytes'] / 1073741824, 2) : 0,
+            'trafficUsedRaw' => $trafficUsedGb ?? 0,
 
             // -- Identity / catalog ---------------------------------------
             // os.templateName is always present; qemuAgent.os.* only when
