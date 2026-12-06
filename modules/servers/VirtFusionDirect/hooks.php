@@ -26,6 +26,8 @@
  *   AfterModuleTerminate        — Stock refresh after a VPS is destroyed
  *   ClientAreaPageCart          — Lazy per-product stock refresh during the order flow
  *   ClientAreaFooterOutput      — injects the OS/SSH-key gallery on order form
+ *   AfterModuleChangePackageFailed — staff To-Do when a (paid) Change Package fails
+ *   AfterConfigOptionsUpgrade / AfterProductUpgrade / InvoicePaid — mark a fully applied upgrade order Active
  *
  * FAILURE SEMANTICS
  * -----------------
@@ -807,6 +809,55 @@ add_hook('InvoicePaid', 1, function ($vars) {
         \WHMCS\Module\Server\VirtFusionDirect\PaidActions::applyForInvoice((int) ($vars['invoiceid'] ?? 0));
     } catch (\Throwable $e) {
         \WHMCS\Module\Server\VirtFusionDirect\Log::insert('hook:InvoicePaid', $vars, $e->getMessage());
+    }
+});
+
+/**
+ * Change Package failed for one of our services. When a customer's paid upgrade (extra
+ * storage or bandwidth, lib/ResourceUpgrade.php) is applied, WHMCS runs Change Package from
+ * the payment, with no staff watching; put a failure on the To-Do list so it is redone.
+ */
+add_hook('AfterModuleChangePackageFailed', 1, function ($vars) {
+    try {
+        $params = $vars['params'] ?? [];
+        if (($params['moduletype'] ?? '') !== 'VirtFusionDirect') {
+            return;
+        }
+        $serviceId = (int) ($params['serviceid'] ?? 0);
+        Capsule::table('tbltodolist')->insert([
+            'date' => date('Y-m-d'), 'title' => 'VirtFusion: Change Package failed for service #' . $serviceId,
+            'description' => 'The panel did not take the change: ' . rtrim((string) ($vars['failureResponseMessage'] ?? 'no reason given'), '. ')
+                . '. If the customer has just paid for extra storage or bandwidth, run Change Package again from the service page once the cause is fixed.',
+            'admin' => 0, 'status' => 'Pending', 'duedate' => date('Y-m-d'),
+        ]);
+    } catch (\Throwable $e) {
+        Log::insert('hook:AfterModuleChangePackageFailed', [], $e->getMessage());
+    }
+});
+
+/**
+ * A paid upgrade of one of our services has been applied. WHMCS leaves its order "Pending"
+ * even then, so staff would see an order waiting that needs nothing; mark it Active once
+ * every part of it is completed (ResourceUpgrade::activateOrder()). Hooked on both upgrade
+ * events, and on InvoicePaid, which runs after WHMCS has applied the paid upgrade.
+ */
+foreach (['AfterConfigOptionsUpgrade', 'AfterProductUpgrade'] as $vfdUpgradeHook) {
+    add_hook($vfdUpgradeHook, 1, function ($vars) use ($vfdUpgradeHook) {
+        try {
+            $orderId = (int) Capsule::table('tblupgrades')->where('id', (int) ($vars['upgradeid'] ?? 0))->value('orderid');
+            \WHMCS\Module\Server\VirtFusionDirect\ResourceUpgrade::activateOrder($orderId);
+        } catch (\Throwable $e) {
+            Log::insert('hook:' . $vfdUpgradeHook, $vars, $e->getMessage());
+        }
+    });
+}
+add_hook('InvoicePaid', 2, function ($vars) {
+    try {
+        foreach (Capsule::table('tblorders')->where('invoiceid', (int) ($vars['invoiceid'] ?? 0))->where('status', 'Pending')->pluck('id') as $orderId) {
+            \WHMCS\Module\Server\VirtFusionDirect\ResourceUpgrade::activateOrder((int) $orderId);
+        }
+    } catch (\Throwable $e) {
+        Log::insert('hook:InvoicePaid:upgradeOrder', $vars, $e->getMessage());
     }
 });
 
