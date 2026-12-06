@@ -1634,7 +1634,7 @@ function vfDrawTrafficChart(canvasId, entries) {
         ctx.font = "10px sans-serif";
         ctx.textAlign = "right";
         var labelVal = (maxVal * i / 4);
-        ctx.fillText(labelVal >= 1024 ? (labelVal / 1024).toFixed(1) + " TB" : labelVal.toFixed(0) + " GB", padding.left - 5, y + 3);
+        ctx.fillText(labelVal >= 1000 ? (labelVal / 1000).toFixed(1) + " TB" : labelVal.toFixed(0) + " GB", padding.left - 5, y + 3);
     }
 
     // Bars + month label per group
@@ -1687,10 +1687,14 @@ function vfDrawTrafficChart(canvasId, entries) {
     });
 }
 
-// Format a GB value with sensible precision and a TB cutoff at 1024 GB.
+// Format a GB value with sensible precision and a TB cutoff at 1000 GB.
+// VirtFusion counts traffic in decimal units (1 GB = 10^9 bytes, 1 TB = 1000 GB), the same
+// units as the plan's allowance, so a 10 TB plan reads "10 TB", not "9.77 TB".
+var VF_BYTES_PER_GB = 1e9;
+
 function _vfFormatGB(gb) {
     if (!isFinite(gb) || gb < 0) gb = 0;
-    if (gb >= 1024) return (gb / 1024).toFixed(2) + " TB";
+    if (gb >= 1000) return parseFloat((gb / 1000).toFixed(2)) + " TB";
     if (gb >= 100) return gb.toFixed(0) + " GB";
     if (gb >= 10) return gb.toFixed(1) + " GB";
     return gb.toFixed(2) + " GB";
@@ -1741,14 +1745,14 @@ function vfLoadTrafficStats(serviceId, systemUrl) {
         var entries = byOldest.map(function (m) {
             return {
                 label: _vfMonthLabel(m.start, crossesYear),
-                inbound: (m.rx || 0) / 1073741824,
-                outbound: (m.tx || 0) / 1073741824,
+                inbound: (m.rx || 0) / VF_BYTES_PER_GB,
+                outbound: (m.tx || 0) / VF_BYTES_PER_GB,
             };
         });
 
         // Current period summary tile uses the first entry (descending order).
         var current = monthly[0];
-        var usedGB = (current.total || 0) / 1073741824;
+        var usedGB = (current.total || 0) / VF_BYTES_PER_GB;
         var limitGB = current.limit || 0;
         var remainingGB = limitGB > 0 ? Math.max(0, limitGB - usedGB) : 0;
 
