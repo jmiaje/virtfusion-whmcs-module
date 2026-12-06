@@ -1508,9 +1508,14 @@ function vfLoadBackups(serviceId, systemUrl) {
         var data = response.data;
         var points = Array.isArray(data.points) ? data.points : [];
 
+        // Scheduled backups and the paid on-demand backup need a backup plan on the server.
+        // hasPlan is null when the panel could not be asked: say nothing either way then.
+        $("#vf-backups-intro-plan").toggle(data.hasPlan === true);
+        $("#vf-backups-intro-none").toggle(data.hasPlan === false);
+
         // On-demand backup button, priced in the client's currency.
         var quote = data.quote || {};
-        if (quote.backup) {
+        if (data.hasPlan === true && quote.backup) {
             $("#vf-backup-buy-price").text("(" + vfMoney(quote, quote.backup) + ")");
             $("#vf-backup-buy-wrap").show();
         }
@@ -1527,7 +1532,7 @@ function vfLoadBackups(serviceId, systemUrl) {
 
         var tbody = $("#vf-backups-table tbody").empty();
         if (!points.length) {
-            $("#vf-backups-empty").show();
+            $("#vf-backups-empty").toggle(data.hasPlan !== false);
             $("#vf-backups-table").hide();
             return;
         }

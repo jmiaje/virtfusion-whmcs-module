@@ -71,10 +71,15 @@ switch ($action) {
             $respond($points);
         }
         $jobs = $features->backupJobs($serviceID, 3);
+        // Only a server with a backup plan is backed up on a schedule, and can take a paid
+        // on-demand backup; without one the panel would refuse it after the customer paid.
+        $plan = $features->backupPlan($serviceID);
+        $hasPlan = $plan['ok'] ? $plan['plan'] !== null : null;
         $respond($points, [
             'points' => $points['data'],
             'jobs' => $jobs['ok'] ? $jobs['data'] : [],
-            'quote' => PaidActions::quote($serviceID, $owner($serviceID)),
+            'hasPlan' => $hasPlan,
+            'quote' => $hasPlan ? PaidActions::quote($serviceID, $owner($serviceID)) : null,
         ]);
         break;
 
@@ -88,6 +93,10 @@ switch ($action) {
 
     case 'backupBuy':
         $serviceID = $guard(true, 10);
+        $plan = $features->backupPlan($serviceID);
+        if (! $plan['ok'] || $plan['plan'] === null) {
+            $vf->output(['success' => false, 'errors' => $plan['ok'] ? 'Backups are not set up for this server. Please contact support.' : 'Please try again in a moment.'], true, true, $plan['ok'] ? 409 : 503);
+        }
         $r = PaidActions::create($serviceID, $owner($serviceID), 'backup');
         $r['ok']
             ? $vf->output(['success' => true, 'data' => ['invoiceId' => $r['invoiceId'], 'url' => $invoiceUrl($r['invoiceId'])]], true, true, 200)

@@ -2,6 +2,13 @@
 
 All notable changes to the VirtFusion Direct Provisioning Module for WHMCS.
 
+## [1.9.1] - 2026-12-06
+
+### Bug Fixes
+
+- **Backups tab no longer tells every customer their server is backed up.** Only servers with a VirtFusion backup plan are backed up on a schedule (49 of 117 on our panel). The tab now reads the server's plan (`Features::backupPlan()`, plain `GET /servers/{id}`) and, without one, says the server has no scheduled backups instead.
+- **No paid on-demand backup without a backup plan.** "Back up now" is hidden, and `backupBuy` refuses (409) before any invoice is raised, when the server has no plan, so a customer can no longer pay for a backup the panel would then refuse. If the panel can't be asked, the purchase is refused for now (503) rather than risked.
+
 ## [1.9.0] - 2026-12-06
 
 > **Tested against:** WHMCS 9.0.3 (production) and 9.1.1 (demo), VirtFusion 8.0.0.
