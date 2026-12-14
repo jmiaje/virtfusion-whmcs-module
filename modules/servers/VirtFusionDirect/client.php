@@ -71,7 +71,7 @@ try {
     $action = $vf->validateAction(true);
 
     // VirtFusion 8 features (Backup Manager, paid actions, rescue, ISO, firewall, disks).
-    $clientFeatureActions = ['backups', 'backupRestore', 'backupBuy', 'paidQuote', 'trafficBuy', 'rescue', 'rescueStart', 'rescueEnd', 'iso', 'isoMount', 'isoEject', 'firewall', 'firewallToggle', 'firewallRuleAdd', 'firewallRuleToggle', 'firewallRuleDelete', 'firewallApply', 'disks'];
+    $clientFeatureActions = ['backups', 'backupRestore', 'backupBuy', 'paidQuote', 'trafficBuy', 'rescue', 'rescueStart', 'rescueEnd', 'iso', 'isoMount', 'isoEject', 'firewall', 'firewallToggle', 'firewallRuleAdd', 'firewallRuleToggle', 'firewallRuleDelete', 'firewallApply', 'disks', 'upgradeOptions', 'upgradeQuote', 'upgradeOrder'];
     if (in_array($action, $clientFeatureActions, true)) {
         require __DIR__ . '/client-features.php';
         exit;

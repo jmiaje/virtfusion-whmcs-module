@@ -238,6 +238,7 @@ Opt-in per product via WHMCS's native stock-control toggle (`tblproducts.stockco
 - **Paid actions:** invoice first, action on `InvoicePaid`; rows are claimed (`pending` → `running`) before running so a repeated hook can't apply twice; failures go to `tbltodolist`. Testing `PaidActions::create()` on a demo copy sends real invoice emails to whichever client it uses: use a test client.
 - **Backup Manager job list lags:** a job can show `running` for minutes after it finished; the server queue (`GET /servers/{id}/queue`) is the live state. Migration and suspension are refused (409/423) while any task runs.
 - **Rescue SSH address** comes from the panel's rescue network and may be private; the client area also points to the VNC console.
+- **Add-on upgrades (`lib/ResourceUpgrade.php`):** `UpgradeProduct` with `type=configoptions` works even with config-option upgrades off on the product, and only changes the options sent. Prices come back as WHMCS `Price` objects (`toNumeric()`). WHMCS refuses a new upgrade while one is unpaid. WHMCS runs Change Package once per upgraded option, so it must be idempotent. A paid, applied upgrade order still stays `Pending` in WHMCS: `ResourceUpgrade::activateOrder()` (hooks `AfterConfigOptionsUpgrade`, `AfterProductUpgrade`, `InvoicePaid`) marks it Active. A build needs a fully qualified hostname (422 "Invalid hostname").
 
 ### Usage Updates (daily cron)
 

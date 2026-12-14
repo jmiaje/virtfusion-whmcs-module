@@ -280,6 +280,42 @@
             </div>
         </div>
 
+        {* Extra storage / bandwidth for good: a WHMCS option upgrade (lib/ResourceUpgrade.php).
+           WHMCS prorates it to the next due date, invoices it, and applies it once paid.
+           Hidden when the plan offers neither add-on or the service is not Active. *}
+        <div id="vf-sec-upgrade" class="panel card panel-default mb-2" style="display:none;">
+            <div class="panel-heading card-header">
+                <h3 class="panel-title card-title m-0">Add storage or bandwidth</h3>
+            </div>
+            <div class="panel-body card-body p-4">
+                <p class="vf-small text-muted mb-3">Added to your server for good and billed with it from now on. Today you pay only for the rest of the current billing period.</p>
+                <div id="vf-upg-alert" class="alert" style="display:none;"></div>
+                <div id="vf-upg-pending" class="alert alert-info vf-small" style="display:none;"></div>
+                <div class="vf-upg-row" id="vf-upg-row-storage" style="display:none;">
+                    <div>
+                        <div class="vf-bold">Extra NVMe storage</div>
+                        <div class="vf-small text-muted" id="vf-upg-storage-info"></div>
+                    </div>
+                    <select id="vf-upg-storage" class="form-control form-control-sm" aria-label="Extra NVMe storage to add" onchange="vfUpgradeQuote()"></select>
+                </div>
+                <div class="vf-upg-row" id="vf-upg-row-bandwidth" style="display:none;">
+                    <div>
+                        <div class="vf-bold">Extra monthly bandwidth</div>
+                        <div class="vf-small text-muted" id="vf-upg-bandwidth-info"></div>
+                    </div>
+                    <select id="vf-upg-bandwidth" class="form-control form-control-sm" aria-label="Extra monthly bandwidth to add" onchange="vfUpgradeQuote()"></select>
+                </div>
+                <div id="vf-upg-summary" class="vf-small mt-3" aria-live="polite"></div>
+                <div id="vf-upg-storage-note" class="vf-small text-muted mt-2" style="display:none;"></div>
+                <div class="mt-3">
+                    <button type="button" id="vf-upg-btn" class="btn btn-primary btn-sm d-flex align-items-center" disabled onclick="vfUpgradeOrder(this)">
+                        <span class="spinner-border spinner-border-sm vf-spinner-margin vf-btn-spinner" style="display:none;"></span>
+                        Continue to payment
+                    </button>
+                </div>
+            </div>
+        </div>
+
     </div>
 
     {* ========================= Power & Rebuild tab ========================= *}
@@ -433,7 +469,7 @@
                 <h3 class="panel-title card-title m-0">Need more bandwidth this month?</h3>
             </div>
             <div class="panel-body card-body p-4">
-                <p class="vf-small text-muted mb-3">Add bandwidth to the current month only; it ends with the month. It is added as soon as the invoice is paid, and lifts any slowdown at once.</p>
+                <p class="vf-small text-muted mb-3">Add bandwidth to the current month only; it ends with the month. It is added as soon as the invoice is paid, and lifts any slowdown at once. For more every month, use <strong>Add storage or bandwidth</strong> on the Overview tab.</p>
                 <div id="vf-topup-alert" class="alert" style="display:none;"></div>
                 <div class="form-inline" style="gap:8px;">
                     <select id="vf-topup-tb" class="form-control form-control-sm"></select>

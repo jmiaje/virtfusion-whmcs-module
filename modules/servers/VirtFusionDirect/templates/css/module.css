@@ -1096,3 +1096,5 @@ body.vf-mask-active input.vf-sensitive:hover {
 .vf-rescue-login .vf-resource-item { padding: 4px 0; }
 .vf-rescue-login code { user-select: all; }
 #vf-iso-pick, #vf-topup-alert + .form-inline { display: flex; flex-wrap: wrap; align-items: center; }
+.vf-upg-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px; padding: 10px 0; border-top: 1px solid var(--gray-lighter-3, #DEE0E3); }
+.vf-upg-row select { width: auto; min-width: 220px; }

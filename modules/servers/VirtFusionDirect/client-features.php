@@ -3,6 +3,7 @@
 /**
  * Client-area endpoints for the VirtFusion 8.0.0 features: Backup Manager
  * (restore points, restore, paid on-demand backups), paid traffic top-ups,
+ * extra storage and bandwidth for good (a WHMCS option upgrade),
  * rescue mode, ISO media, the firewall and the server's disks.
  *
  * Included by client.php after its session check, for the actions listed in
@@ -17,6 +18,7 @@
 use WHMCS\Database\Capsule;
 use WHMCS\Module\Server\VirtFusionDirect\Features;
 use WHMCS\Module\Server\VirtFusionDirect\PaidActions;
+use WHMCS\Module\Server\VirtFusionDirect\ResourceUpgrade;
 
 if (! defined('WHMCS')) {
     exit('This file cannot be accessed directly');
@@ -185,6 +187,30 @@ switch ($action) {
     case 'firewallApply':
         $serviceID = $guard(true, 10);
         $respond($features->applyFirewall($serviceID), ['message' => 'Rules applied.']);
+        break;
+
+    // ------------------------------- Extra storage / bandwidth for good (upgrade)
+
+    case 'upgradeOptions':
+        $serviceID = $guard();
+        $vf->output(['success' => true, 'data' => ResourceUpgrade::options($serviceID)], true, true, 200);
+        break;
+
+    case 'upgradeQuote':
+        $serviceID = $guard();
+        $add = ['storage' => $_GET['storage'] ?? 0, 'bandwidth' => $_GET['bandwidth'] ?? 0];
+        $r = ResourceUpgrade::quote($serviceID, $add);
+        $r['ok']
+            ? $vf->output(['success' => true, 'data' => $r], true, true, 200)
+            : $vf->output(['success' => false, 'errors' => $r['error']], true, true, 400);
+        break;
+
+    case 'upgradeOrder':
+        $serviceID = $guard(true, 10);
+        $r = ResourceUpgrade::order($serviceID, ['storage' => $post('storage', 0), 'bandwidth' => $post('bandwidth', 0)]);
+        $r['ok']
+            ? $vf->output(['success' => true, 'data' => ['invoiceId' => $r['invoiceId'], 'url' => $invoiceUrl($r['invoiceId'])]], true, true, 200)
+            : $vf->output(['success' => false, 'errors' => $r['error']], true, true, 400);
         break;
 
     // ------------------------------------------------------------------ Disks

@@ -553,7 +553,7 @@ function vfServerData(serviceId, systemUrl) {
             var trafficTotal = (d.trafficRaw || 0) > 0 ? (d.trafficRaw || 0) + (d.trafficBlocksRaw || 0) : 0;
             if (window.vfCtx) {
                 vfApplyTrafficNotice(trafficUsed, trafficTotal, window.vfCtx.serviceId, window.vfCtx.systemUrl);
-                if (!window.vfDisksLoaded) { window.vfDisksLoaded = true; vfLoadDisks(window.vfCtx.serviceId, window.vfCtx.systemUrl); }
+                if (!window.vfDisksLoaded) { window.vfDisksLoaded = true; vfLoadDisks(window.vfCtx.serviceId, window.vfCtx.systemUrl); vfLoadUpgrade(window.vfCtx.serviceId, window.vfCtx.systemUrl); }
             }
             if (trafficTotal > 0) {
                 $("#vf-res-traffic").text(trafficUsed + " / " + trafficTotal + " GB");
@@ -2840,6 +2840,106 @@ function vfLoadDisks(serviceId, systemUrl) {
         }
         $("#vf-res-disks-item").show();
     });
+}
+
+// =========================================================================
+// Extra storage / bandwidth for good (Overview): a WHMCS option upgrade,
+// prorated and invoiced by WHMCS, applied once paid (lib/ResourceUpgrade.php)
+// =========================================================================
+
+var vfUpg = null;
+var vfUpgTimer = null;
+var vfUpgSeq = 0;
+
+function vfUpgAmount(key, gb) {
+    return key === "bandwidth" ? (gb / 1000) + " TB" : gb + " GB";
+}
+
+function vfUpgPer(d) {
+    return d.cycleSuffix.charAt(0) === "/" ? d.cycleSuffix : " " + d.cycleSuffix;
+}
+
+function vfUpgDate(ymd) {
+    var t = new Date(String(ymd) + "T00:00:00");
+    return isNaN(t.getTime()) ? String(ymd) : t.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+}
+
+function vfLoadUpgrade(serviceId, systemUrl) {
+    $.ajax({ type: "GET", dataType: "json", url: vfUrl(systemUrl, serviceId, "upgradeOptions") }).done(function (response) {
+        var d = response && response.success ? response.data : null;
+        if (!d || !d.available) return;
+        vfUpg = d;
+        ["storage", "bandwidth"].forEach(function (key) {
+            var a = d.addons[key];
+            if (!a) return;
+            var left = a.max - a.current;
+            var sel = $("#vf-upg-" + key).empty().append($("<option></option>").val(0).text("Nothing added"));
+            for (var u = 1; u <= left; u++) {
+                sel.append($("<option></option>").val(u).text("+" + vfUpgAmount(key, u * a.unitGb) + " - " + vfMoney(d, u * a.unitPrice) + vfUpgPer(d)));
+            }
+            sel.prop("disabled", left <= 0);
+            var info = (a.current > 0 ? "You have " + vfUpgAmount(key, a.current * a.unitGb) + " extra now. " : "")
+                + (left > 0 ? vfMoney(d, a.unitPrice) + vfUpgPer(d) + " per " + vfUpgAmount(key, a.unitGb) + "." : "Your plan's maximum is reached.");
+            $("#vf-upg-" + key + "-info").text(info);
+            $("#vf-upg-row-" + key).show();
+        });
+        if (d.pending) {
+            var box = $("#vf-upg-pending").empty().show();
+            box.append(document.createTextNode("Invoice #" + d.pending.invoiceId + " for an earlier upgrade is waiting for payment. "));
+            box.append($("<a></a>").attr("href", (systemUrl || "") + "viewinvoice.php?id=" + encodeURIComponent(d.pending.invoiceId)).text("Pay it"));
+            box.append(document.createTextNode(", or choose a different amount below to replace it."));
+        }
+        $("#vf-sec-upgrade").show();
+    });
+}
+
+function vfUpgradeChoice() {
+    return { storage: Number($("#vf-upg-storage").val()) || 0, bandwidth: Number($("#vf-upg-bandwidth").val()) || 0 };
+}
+
+function vfUpgStorageNote(units) {
+    var note = $("#vf-upg-storage-note");
+    var a = vfUpg && vfUpg.addons.storage;
+    if (!units || !a) { note.hide(); return; }
+    note.text(a.current > 0
+        ? "Your extra disk grows the next time the server is shut down and started again. Then extend its partition and filesystem to use the new space."
+        : "It arrives as a second disk (e.g. /dev/vdb) the next time the server is shut down and started again. Format and mount it to use it.").show();
+}
+
+function vfUpgradeQuote() {
+    if (!vfUpg || !window.vfCtx) return;
+    var c = vfUpgradeChoice();
+    var btn = $("#vf-upg-btn");
+    var out = $("#vf-upg-summary");
+    var seq = ++vfUpgSeq;
+    clearTimeout(vfUpgTimer);
+    btn.prop("disabled", true);
+    vfUpgStorageNote(c.storage);
+    if (!c.storage && !c.bandwidth) { out.empty(); return; }
+    out.text("Working out the price...");
+    vfUpgTimer = setTimeout(function () {
+        $.ajax({
+            type: "GET",
+            dataType: "json",
+            url: vfUrl(window.vfCtx.systemUrl, window.vfCtx.serviceId, "upgradeQuote") + "&storage=" + c.storage + "&bandwidth=" + c.bandwidth
+        }).done(function (r) {
+            if (seq !== vfUpgSeq) return;
+            if (!r || !r.success) { out.text((r && r.errors) || "The price could not be worked out."); return; }
+            var q = r.data;
+            out.empty()
+                .append($("<div class=\"vf-bold\"></div>").text("Pay today: " + vfMoney(vfUpg, q.payNow) + " (until " + vfUpgDate(q.nextDue) + ")"))
+                .append($("<div class=\"text-muted\"></div>").text("Then " + vfMoney(vfUpg, q.recurringIncrease) + vfUpgPer(vfUpg) + " more, with your server's renewal. Added as soon as the invoice is paid."));
+            btn.prop("disabled", false);
+        }).fail(function (xhr) {
+            if (seq === vfUpgSeq) out.text(vfXhrError(xhr, "The price could not be worked out."));
+        });
+    }, 300);
+}
+
+function vfUpgradeOrder(btn) {
+    var c = vfUpgradeChoice();
+    if (!window.vfCtx || (!c.storage && !c.bandwidth)) return;
+    vfBuy(window.vfCtx.serviceId, window.vfCtx.systemUrl, "upgradeOrder", c, "#vf-upg-alert", btn);
 }
 
 // =========================================================================

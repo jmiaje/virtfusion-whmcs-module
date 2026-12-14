@@ -2,6 +2,16 @@
 
 All notable changes to the VirtFusion Direct Provisioning Module for WHMCS.
 
+## [1.9.0] - 2026-12-06
+
+> **Tested against:** WHMCS 9.0.3 (production) and 9.1.1 (demo), VirtFusion 8.0.0.
+
+### Features
+
+- **Add storage or bandwidth from the client area.** A panel on the Overview tab lets a customer add extra NVMe storage (10 GB steps) and extra monthly bandwidth (1 TB steps) for good, up to the option's maximum. It is a WHMCS configurable-option upgrade (`localAPI('UpgradeProduct', type configoptions)`, new `lib/ResourceUpgrade.php`): WHMCS prorates it to the next due date, invoices it, and once it is paid sets the quantity, raises the recurring price and runs Change Package, which grows the second disk or the allowance. Only the two add-on options are sent, so other options (Location) can't change while WHMCS's own upgrade page stays off; only increases are offered. The price shown is WHMCS's own calculation (`calconly`). An unpaid upgrade of ours with nothing paid on it is replaced when the customer picks a different amount (order and invoice cancelled); the same amount returns the same invoice.
+- **Staff To-Do when Change Package fails** (`AfterModuleChangePackageFailed`), since a paid upgrade runs it with no one watching.
+- **Applied upgrade orders are marked Active.** WHMCS applies a paid upgrade but leaves its order Pending, so staff saw an order waiting that needed nothing.
+
 ## [1.8.0] - 2026-12-05
 
 > **Tested against:** WHMCS 9.0.3 and VirtFusion 8.0.0, on a production test server.
