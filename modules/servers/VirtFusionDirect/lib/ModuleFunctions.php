@@ -189,6 +189,14 @@ class ModuleFunctions extends Module
                 $options['traffic'] = self::trafficWithAddon((int) $baseTraffic, $addonUnits);
             }
 
+            // Extra Storage: the second disk is part of the create request, because VirtFusion only
+            // adds disks to a server after it has been built (later changes: syncExtraStorage()).
+            $storageUnits = self::storageAddonUnits($params);
+            if ($storageUnits > 0) {
+                $options['additionalStorage1Enable'] = true;
+                $options['additionalStorage1Capacity'] = $storageUnits * self::STORAGE_ADDON_GB_PER_UNIT;
+            }
+
             $request = $this->initCurl($cp['token']);
             $request->addOption(CURLOPT_POSTFIELDS, json_encode($options));
 
@@ -363,6 +371,12 @@ class ModuleFunctions extends Module
                             return 'The package was changed, but setting the bandwidth to ' . $traffic . ' GB (with Extra Bandwidth) failed. Run Change Package again.';
                         }
                     }
+
+                    // Extra Storage: create or grow the second disk to what is now bought.
+                    $storageUnits = self::storageAddonUnits($params);
+                    if ($storageUnits !== null && ($storageError = $this->syncExtraStorage((int) $params['serviceid'], $storageUnits)) !== null) {
+                        return 'The package was changed, but: ' . $storageError;
+                    }
                 }
 
                 return 'success';
@@ -497,14 +511,22 @@ class ModuleFunctions extends Module
                 }
 
                 $request = $this->initCurl($cp['token']);
+                // VirtFusion 8.0.0 keeps an optional reason on the suspension note, so the
+                // panel shows why (e.g. "Overdue on Payment") without opening WHMCS.
+                $reason = trim((string) ($params['suspendreason'] ?? ''));
+                $request->addOption(CURLOPT_POSTFIELDS, json_encode($reason !== '' ? ['reason' => mb_substr('WHMCS: ' . $reason, 0, 1000)] : new \stdClass));
                 $data = $request->post($cp['url'] . '/servers/' . (int) $service->server_id . '/suspend');
                 $data = json_decode($data);
 
                 Log::insert(__FUNCTION__, $request->getRequestInfo(), $data);
 
-                switch ($request->getRequestInfo('http_code')) {
+                switch ((int) $request->getRequestInfo('http_code')) {
 
                     case 204:
+                        return 'success';
+
+                    case 409:
+                        // Already suspended (e.g. by an admin in the panel): the goal is met.
                         return 'success';
 
                     case 404:
@@ -621,10 +643,17 @@ class ModuleFunctions extends Module
 
                 Log::insert(__FUNCTION__, $request->getRequestInfo(), $data);
 
-                switch ($request->getRequestInfo('http_code')) {
+                switch ((int) $request->getRequestInfo('http_code')) {
 
                     case 204:
                         return 'success';
+
+                    case 409:
+                        // "server not suspended" means the goal is met; a suspension that is
+                        // still scheduled (or failed) is not, so that one is reported.
+                        $msg = (string) ($data->msg ?? '');
+
+                        return stripos($msg, 'not suspended') !== false ? 'success' : ($msg !== '' ? $msg : 'Unsuspend request conflicted (HTTP 409).');
 
                     case 404:
                         if (isset($data->msg)) {
@@ -688,6 +717,10 @@ class ModuleFunctions extends Module
 
             if ($params['status'] != 'Terminated') {
                 $fields['Options'] = AdminHTML::options($systemUrl, $params['serviceid']);
+                if ($serverId) {
+                    $fields['Backup'] = AdminHTML::backupSection($systemUrl, $params['serviceid']);
+                    $fields['Migration'] = AdminHTML::migrationSection($systemUrl, $params['serviceid']);
+                }
                 if (PowerDns\Config::isEnabled()) {
                     $fields['Reverse DNS'] = AdminHTML::rdnsSection($systemUrl, $params['serviceid']);
                 }

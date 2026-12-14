@@ -2,6 +2,29 @@
 
 All notable changes to the VirtFusion Direct Provisioning Module for WHMCS.
 
+## [1.8.0] - 2026-12-05
+
+> **Tested against:** WHMCS 9.0.3 and VirtFusion 8.0.0, on a production test server.
+
+Uses the endpoints VirtFusion 8.0.0 added. New code lives in `lib/Features.php` (one method per panel call), `lib/PaidActions.php`, `client-features.php` and `admin-features.php`; `client.php`/`admin.php` route the new actions there.
+
+### Features
+
+- **Backups tab (Backup Manager).** Customers see their restore points (`GET /backupManager/backups`), running or failed jobs, and restore a point themselves after typing RESTORE (rate-limited, Active services only; only points that belong to the server are accepted). Replaces the deprecated `/backups/server/{id}` listing.
+- **Paid one-off actions.** "Back up now" (on-demand backup) and "Need more bandwidth this month?" (a traffic block for the current period) raise a WHMCS invoice in the client's currency; the `InvoicePaid` hook runs the action. Prices: `config/PaidActions.php`, else 300 BDT / 3 USD per backup and, per TB, the product's Extra Bandwidth option price. An unpaid invoice for the same purchase is reused. A failure after payment is kept on the row, logged, and put on the staff To-Do list.
+- **Recovery tab.** Rescue mode (start, login once booted, leave) and ISO media (mount an ISO the customer may use: global or assigned to the owner; eject).
+- **Firewall tab.** The primary interface's firewall: on/off, rules in enforcement order, add (direction, protocol, port or range, address, IPv4/6, allow/block), enable/disable and delete the customer's own rules, re-apply. Rules are added `locked: false` (the admin API locks rules by default); provider (locked) rules are shown but refused for change, in Features as well as in the UI.
+- **Extra Storage add-on.** A quantity option `Extra Storage` (or the name mapped to `storageAddon`) adds a second disk of 10 GB per unit, on the primary disk's storage point. On order it goes in the create request (`additionalStorage1*`), because VirtFusion adds disks only after a build; on Change Package the disk is created or grown (a queued create is replaced at the new size). A reduction never shrinks or removes the disk (data loss): it goes to the staff To-Do list. Disk changes run at the server's next power change; the client area says so.
+- **Bandwidth notice.** Overview warns from 80% of the month's allowance and says when the server is slowed; the allowance includes bandwidth bought for the month.
+- **Staff: migration.** The admin services tab can move a server to another hypervisor: hybrid (copies disks, across locations, the panel picks storage per disk) or live (no downtime), with progress and the actions the panel offers (complete, revert, cancel, retry, resume, abort).
+- **Staff: Back up now** button in the admin services tab, and an **admin dashboard widget** with the control server's health (`GET /status`: version, failing checks, overdue scheduled tasks).
+- **Suspension reason.** WHMCS's suspension reason is sent to VirtFusion's suspension note.
+
+### Bug Fixes
+
+- Suspend on an already-suspended server, and unsuspend on one that is not suspended, now succeed instead of failing the WHMCS action (409).
+- A power action refused because the server is suspended or busy (423) shows the panel's reason in the client area instead of "failed".
+
 ## [1.7.0] - 2026-12-05
 
 > **Tested against:** WHMCS 9.0.3 and VirtFusion 8.0.0.

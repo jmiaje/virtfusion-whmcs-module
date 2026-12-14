@@ -229,6 +229,16 @@ Opt-in per product via WHMCS's native stock-control toggle (`tblproducts.stockco
 
 **API scope required:** the VirtFusion API token must have read access to both `/packages` and `/compute/hypervisors/groups`. The Test Connection button probes the compute endpoint and shows a clear error if scope is missing.
 
+### VirtFusion 8 features (`lib/Features.php`, `lib/PaidActions.php`)
+
+- **One method per panel call** in `Features` (extends `Module`), returning `['ok', 'code', 'data', 'body', 'error']`; `error` is the panel's own message (`Module::apiErrorMessage()` reads both `{msg}` and `{errors}` shapes). `client-features.php` / `admin-features.php` hold the endpoints; `client.php` / `admin.php` route the listed actions to them before their own switch. Every client change: POST + same origin + rate limit + Active service; reads: ownership + provisioned.
+- **Firewall:** add rules with `locked: false`. The admin API locks rules by default, and a locked rule is the provider's (the customer can't change it). Locked-rule changes are refused in `Features::ownFirewallRule()` too, not only in the UI.
+- **Disks:** VirtFusion refuses `POST /servers/{id}/disks` before a server is built and refuses local disks on hypervisors that disable "Local (default)": at create, use `additionalStorage1Enable`/`Capacity` in the create body; afterwards, create on the primary disk's `storagePoint`. A queued (not yet created) disk can't be grown: cancel its pending create and queue a new one. Never shrink or delete automatically. Changes run at the next power change.
+- **Traffic:** `/servers/{id}/traffic` `monthly[].limit` excludes traffic blocks, but `GET /servers/{id}` `traffic.public.currentPeriod.limit` includes them. Add blocks only to the former.
+- **Paid actions:** invoice first, action on `InvoicePaid`; rows are claimed (`pending` → `running`) before running so a repeated hook can't apply twice; failures go to `tbltodolist`. Testing `PaidActions::create()` on a demo copy sends real invoice emails to whichever client it uses: use a test client.
+- **Backup Manager job list lags:** a job can show `running` for minutes after it finished; the server queue (`GET /servers/{id}/queue`) is the live state. Migration and suspension are refused (409/423) while any task runs.
+- **Rescue SSH address** comes from the panel's rescue network and may be private; the client area also points to the VNC console.
+
 ### Usage Updates (daily cron)
 
 `VirtFusionDirect_UsageUpdate()` is called by the WHMCS daily cron **once per control server** and delegates to `UsageUpdater::run()`. It syncs `tblhosting` (`diskusage`, `disklimit`, `bwusage`, `bwlimit`, `lastupdate`; these are WHMCS's real column names, an earlier `diskused`/`bwused` made every write fail).

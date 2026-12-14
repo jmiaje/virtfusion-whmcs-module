@@ -549,7 +549,12 @@ function vfServerData(serviceId, systemUrl) {
             $("#vf-res-storage").text(d.storage || "-");
 
             var trafficUsed = d.trafficUsedRaw || 0;
-            var trafficTotal = d.trafficRaw || 0;
+            // Allowance plus any bandwidth bought for this month (traffic blocks).
+            var trafficTotal = (d.trafficRaw || 0) > 0 ? (d.trafficRaw || 0) + (d.trafficBlocksRaw || 0) : 0;
+            if (window.vfCtx) {
+                vfApplyTrafficNotice(trafficUsed, trafficTotal, window.vfCtx.serviceId, window.vfCtx.systemUrl);
+                if (!window.vfDisksLoaded) { window.vfDisksLoaded = true; vfLoadDisks(window.vfCtx.serviceId, window.vfCtx.systemUrl); }
+            }
             if (trafficTotal > 0) {
                 $("#vf-res-traffic").text(trafficUsed + " / " + trafficTotal + " GB");
                 var pct = Math.min(100, Math.round((trafficUsed / trafficTotal) * 100));
@@ -702,8 +707,10 @@ function vfPowerAction(serviceId, systemUrl, action) {
             vfShowAlert(alertDiv, "danger","Power action failed. Please try again.");
         }
         alertDiv.show();
-    }).fail(function () {
-        vfShowAlert(alertDiv, "danger","An error occurred. Please try again.");
+    }).fail(function (xhr) {
+        // 423: the panel's own reason (suspended, tasks queued) is more useful than a generic error.
+        var reason = xhr && xhr.status === 423 && xhr.responseJSON && xhr.responseJSON.errors;
+        vfShowAlert(alertDiv, reason ? "warning" : "danger", reason || "An error occurred. Please try again.");
     }).always(function () {
         spinner.hide();
         // Cooldown: keep buttons disabled for 3 seconds
@@ -1488,46 +1495,76 @@ function vfResetServerPassword(serviceId, systemUrl) {
 // =========================================================================
 
 function vfLoadBackups(serviceId, systemUrl) {
+    $("#vf-backups-loader").show();
     $.ajax({
         type: "GET",
         dataType: "json",
         url: vfUrl(systemUrl, serviceId, "backups")
     }).done(function (response) {
-        if (response.success && response.data) {
-            var backups = response.data.data || response.data;
-            if (!Array.isArray(backups)) backups = [];
-
-            if (backups.length > 0) {
-                var timeline = $("#vf-backups-timeline");
-                timeline.empty();
-
-                $.each(backups, function (i, backup) {
-                    var rawDate = backup.created_at || backup.date || "";
-                    var date = rawDate;
-                    try { if (rawDate) date = new Date(rawDate).toLocaleString(); } catch (e) {}
-                    var size = backup.size ? (backup.size >= 1024 ? (backup.size / 1024).toFixed(2) + " GB" : backup.size + " MB") : "-";
-                    var status = backup.status || "completed";
-                    var dotClass = status === "completed" ? "vf-timeline-dot-success" : "vf-timeline-dot-pending";
-
-                    var item = $('<div class="vf-timeline-item"></div>');
-                    if (i >= 10) item.addClass("vf-timeline-item-hidden").hide();
-                    item.append('<div class="vf-timeline-dot ' + dotClass + '"></div>');
-                    item.append($('<div class="vf-timeline-content"></div>')
-                        .append($('<div class="vf-bold"></div>').text(date))
-                        .append($('<div class="text-muted"></div>').text("Size: " + size + " | Status: " + status))
-                    );
-                    timeline.append(item);
-                });
-
-                if (backups.length > 10) {
-                    $("#vf-backups-show-all").show();
-                }
-
-                $("#vf-backups-section").show();
-            }
+        if (!response.success || !response.data) {
+            vfShowAlert($("#vf-backups-alert"), "danger", (response && response.errors) || "Unable to load backups.");
+            return;
         }
+        var data = response.data;
+        var points = Array.isArray(data.points) ? data.points : [];
+
+        // On-demand backup button, priced in the client's currency.
+        var quote = data.quote || {};
+        if (quote.backup) {
+            $("#vf-backup-buy-price").text("(" + vfMoney(quote, quote.backup) + ")");
+            $("#vf-backup-buy-wrap").show();
+        }
+
+        // Running / recent jobs (backup or restore in progress, or failed).
+        var jobs = (data.jobs || []).filter(function (j) { return j.status === "running" || j.status === "pending" || j.status === "failed"; });
+        var jobsBox = $("#vf-backups-jobs").empty().hide();
+        jobs.forEach(function (j) {
+            var label = (j.type === "restore" ? "Restore" : "Backup") + " " + (j.status === "failed" ? "failed" : (j.status === "pending" ? "queued" : "in progress"));
+            if (j.progress !== null && j.progress !== undefined && j.status === "running") label += " (" + j.progress + "%)";
+            jobsBox.append($('<div class="alert mb-1"></div>').addClass(j.status === "failed" ? "alert-danger" : "alert-info").text(label));
+        });
+        if (jobs.length) jobsBox.show();
+
+        var tbody = $("#vf-backups-table tbody").empty();
+        if (!points.length) {
+            $("#vf-backups-empty").show();
+            $("#vf-backups-table").hide();
+            return;
+        }
+        points.forEach(function (p, i) {
+            var when = p.date ? new Date(p.date).toLocaleString() : "-";
+            var type = p.type === "full" ? "Full" : (p.type === "inc" ? "Incremental" : (p.type === "diff" ? "Differential" : (p.type || "-")));
+            var tr = $("<tr></tr>").toggleClass("vf-row-hidden", i >= 10);
+            tr.append($("<td></td>").text(when + (p.disk !== "1" ? " (disk " + p.disk + ")" : "")));
+            tr.append($("<td></td>").text(type));
+            tr.append($("<td></td>").text(vfBytes(p.size)));
+            var btn = $('<button type="button" class="btn btn-sm vf-btn-outline-danger">Restore</button>');
+            btn.on("click", function () { vfRestoreBackup(serviceId, systemUrl, p, when, btn); });
+            tr.append($('<td class="text-right"></td>').append(btn));
+            tbody.append(tr);
+        });
+        if (points.length > 10) {
+            tbody.append($('<tr><td colspan="4"><button type="button" class="btn btn-link btn-sm p-0">Show all ' + points.length + '</button></td></tr>')
+                .on("click", "button", function () { $("#vf-backups-table .vf-row-hidden").removeClass("vf-row-hidden"); $(this).closest("tr").remove(); }));
+        }
+        $("#vf-backups-empty").hide();
+        $("#vf-backups-table").show();
+    }).fail(function (xhr) {
+        vfShowAlert($("#vf-backups-alert"), "danger", vfXhrError(xhr, "Unable to load backups."));
     }).always(function () {
         $("#vf-backups-loader").hide();
+    });
+}
+
+function vfRestoreBackup(serviceId, systemUrl, point, when, btn) {
+    var typed = window.prompt("Restoring replaces everything on the server's disk with the backup from " + when + ". Anything saved since then is lost, and the server is offline while it restores.\n\nType RESTORE to continue.");
+    if (typed === null) return;
+    if (String(typed).trim().toUpperCase() !== "RESTORE") {
+        vfShowAlert($("#vf-backups-alert"), "warning", "Restore cancelled: type RESTORE to confirm.");
+        return;
+    }
+    vfPost(serviceId, systemUrl, "backupRestore", { disk: point.disk, chainId: point.chainId, timestamp: point.timestamp, confirm: "RESTORE" }, "#vf-backups-alert", btn, function () {
+        setTimeout(function () { vfLoadBackups(serviceId, systemUrl); }, 3000);
     });
 }
 
@@ -2323,6 +2360,8 @@ function vfActivateTab(tabId, updateHash) {
     // for tabs without a canvas.
     $(window).trigger("resize");
 
+    if (typeof vfRunLazy === "function") vfRunLazy(pane);
+
     if (updateHash !== false && history && history.replaceState) {
         history.replaceState(null, "", "#" + tabId);
     }
@@ -2525,3 +2564,343 @@ function vfRenderFilesystems(filesystems) {
         if (!document.hidden && serviceId) tick();
     });
 })();
+
+// =========================================================================
+// VirtFusion 8 features: shared helpers
+// =========================================================================
+
+// Lazy tabs: a pane with data-vf-lazy="fnName" calls window[fnName](serviceId, systemUrl)
+// the first time it is opened (vfActivateTab), so its panel calls only run when wanted.
+var vfLazyLoaded = {};
+function vfRunLazy(pane) {
+    if (!pane || !window.vfCtx) return;
+    var fn = pane.getAttribute("data-vf-lazy");
+    if (!fn || vfLazyLoaded[pane.id] || typeof window[fn] !== "function") return;
+    vfLazyLoaded[pane.id] = true;
+    window[fn](window.vfCtx.serviceId, window.vfCtx.systemUrl);
+}
+
+function vfXhrError(xhr, fallback) {
+    return (xhr && xhr.responseJSON && xhr.responseJSON.errors) || fallback || "Something went wrong. Please try again.";
+}
+
+function vfMoney(quote, amount) {
+    var n = Number(amount);
+    return (quote.prefix || "") + (Number.isInteger(n) ? n.toLocaleString() : n.toFixed(2)) + (quote.prefix ? "" : " " + (quote.currency || ""));
+}
+
+function vfBytes(bytes) {
+    var n = Number(bytes) || 0;
+    if (n >= 1e12) return (n / 1e12).toFixed(2) + " TB";
+    if (n >= 1e9) return (n / 1e9).toFixed(1) + " GB";
+    if (n >= 1e6) return (n / 1e6).toFixed(0) + " MB";
+    return n ? n + " B" : "-";
+}
+
+function vfBtnBusy(btn, busy) {
+    if (!btn) return;
+    var b = $(btn);
+    b.prop("disabled", busy);
+    b.find(".vf-btn-spinner").toggle(!!busy);
+}
+
+// POST a change; shows the result in alertSel and calls onDone(data) on success.
+function vfPost(serviceId, systemUrl, action, data, alertSel, btn, onDone) {
+    var alertDiv = $(alertSel);
+    vfBtnBusy(btn, true);
+    $.ajax({
+        type: "POST",
+        dataType: "json",
+        url: vfUrl(systemUrl, serviceId, action),
+        data: data || {}
+    }).done(function (response) {
+        if (response && response.success) {
+            if (response.data && response.data.message) vfShowAlert(alertDiv, "success", response.data.message);
+            if (onDone) onDone(response.data || {});
+        } else {
+            vfShowAlert(alertDiv, "danger", (response && response.errors) || "The request failed.");
+        }
+    }).fail(function (xhr) {
+        vfShowAlert(alertDiv, xhr.status === 429 ? "warning" : "danger", xhr.status === 429 ? "Please wait a moment before trying again." : vfXhrError(xhr));
+    }).always(function () {
+        vfBtnBusy(btn, false);
+    });
+}
+
+// Paid actions (on-demand backup, bandwidth this month): raise the invoice, then open it.
+function vfBuy(serviceId, systemUrl, action, data, alertSel, btn) {
+    vfPost(serviceId, systemUrl, action, data, alertSel, btn, function (res) {
+        if (res.url) {
+            vfShowAlert($(alertSel), "info", "Invoice #" + res.invoiceId + " created. Opening it now; this is added as soon as it is paid.");
+            window.location.href = res.url;
+        }
+    });
+}
+
+// =========================================================================
+// Bandwidth: notice on Overview, top-up on Performance
+// =========================================================================
+
+function vfApplyTrafficNotice(usedGb, limitGb, serviceId, systemUrl) {
+    var box = $("#vf-traffic-notice").hide().removeClass("alert-warning alert-danger");
+    if (!(limitGb > 0)) return;
+    var pct = usedGb / limitGb * 100;
+    if (pct >= 100) {
+        box.addClass("alert-danger").text("Your server has used its bandwidth for this month and is slowed down until the next billing month. Add bandwidth in the Performance tab to lift it at once.").show();
+    } else if (pct >= 80) {
+        box.addClass("alert-warning").text("Your server has used " + Math.floor(pct) + "% of this month's bandwidth. When it runs out the server is slowed down (not suspended); you can add more in the Performance tab.").show();
+    }
+    vfLoadTopup(serviceId, systemUrl);
+}
+
+var vfTopupLoaded = false;
+function vfLoadTopup(serviceId, systemUrl) {
+    if (vfTopupLoaded || !serviceId) return;
+    vfTopupLoaded = true;
+    $.ajax({ type: "GET", dataType: "json", url: vfUrl(systemUrl, serviceId, "paidQuote") }).done(function (response) {
+        var q = response && response.success ? response.data : null;
+        if (!q || !q.traffic) return;
+        var sel = $("#vf-topup-tb").empty();
+        [1, 2, 3, 5, 10].forEach(function (tb) {
+            sel.append($("<option></option>").val(tb).text(tb + " TB - " + vfMoney(q, q.traffic * tb)));
+        });
+        $("#vf-sec-topup").show();
+    });
+}
+
+// =========================================================================
+// Recovery: rescue mode + ISO
+// =========================================================================
+
+function vfLoadRecovery(serviceId, systemUrl) {
+    vfLoadRescue(serviceId, systemUrl);
+    vfLoadIso(serviceId, systemUrl);
+}
+
+function vfLoadRescue(serviceId, systemUrl) {
+    $("#vf-rescue-loader").show();
+    $.ajax({ type: "GET", dataType: "json", url: vfUrl(systemUrl, serviceId, "rescue") }).done(function (response) {
+        if (!response.success) {
+            vfShowAlert($("#vf-rescue-alert"), "danger", response.errors || "Unable to load rescue mode.");
+            return;
+        }
+        var r = response.data || {};
+        $("#vf-rescue-badge").text(r.active ? "Active" : "Off").toggleClass("vf-badge-awaiting", !!r.active).toggleClass("vf-badge-off", !r.active);
+        $("#vf-rescue-on").toggle(!!r.active);
+        $("#vf-rescue-off").toggle(!r.active);
+        var images = (r.images || []).filter(function (i) { return !i.arch || i.arch === "x86_64"; });
+        var sel = $("#vf-rescue-image").empty();
+        images.forEach(function (i) { sel.append($("<option></option>").val(i.id).text(i.name)); });
+        $("#vf-rescue-image-wrap").toggle(images.length > 1);
+        var login = $("#vf-rescue-login").empty().hide();
+        if (r.active && r.ssh) {
+            [["Address", r.ssh.ip + (r.ssh.port && Number(r.ssh.port) !== 22 ? " port " + r.ssh.port : "")], ["User", r.ssh.user], ["Password", r.ssh.password]].forEach(function (row) {
+                login.append($('<div class="d-flex justify-content-between vf-resource-item"></div>')
+                    .append($('<span class="vf-bold"></span>').text(row[0]))
+                    .append($("<code></code>").text(row[1] || "-")));
+            });
+            login.show();
+        }
+        $("#vf-rescue-booting").toggle(!!r.active && !r.ssh);
+    }).fail(function (xhr) {
+        vfShowAlert($("#vf-rescue-alert"), "danger", vfXhrError(xhr, "Unable to load rescue mode."));
+    }).always(function () {
+        $("#vf-rescue-loader").hide();
+    });
+}
+
+function vfRescue(serviceId, systemUrl, start, btn) {
+    if (start && !window.confirm("Start rescue mode? Your server restarts into the rescue system now; running services stop until you leave rescue mode.")) return;
+    if (!start && !window.confirm("Leave rescue mode? Your server restarts on its own disks.")) return;
+    var data = start ? { imageId: $("#vf-rescue-image").val() || "" } : {};
+    vfPost(serviceId, systemUrl, start ? "rescueStart" : "rescueEnd", data, "#vf-rescue-alert", btn, function () {
+        setTimeout(function () { vfLoadRescue(serviceId, systemUrl); }, start ? 15000 : 5000);
+    });
+}
+
+function vfLoadIso(serviceId, systemUrl) {
+    $("#vf-iso-loader").show();
+    $.ajax({ type: "GET", dataType: "json", url: vfUrl(systemUrl, serviceId, "iso") }).done(function (response) {
+        if (!response.success) {
+            vfShowAlert($("#vf-iso-alert"), "danger", response.errors || "Unable to load ISO images.");
+            return;
+        }
+        var d = response.data || {};
+        $("#vf-iso-mounted").toggle(!!d.mounted);
+        $("#vf-iso-unmounted").toggle(!d.mounted);
+        $("#vf-iso-mounted-name").text(d.mounted ? (d.mounted.name || d.mounted.filename || "ISO") : "");
+        var list = d.available || [];
+        var sel = $("#vf-iso-select").empty();
+        list.forEach(function (i) { sel.append($("<option></option>").val(i.id).text(i.name)); });
+        $("#vf-iso-pick").toggle(list.length > 0);
+        $("#vf-iso-none").toggle(list.length === 0);
+    }).fail(function (xhr) {
+        vfShowAlert($("#vf-iso-alert"), "danger", vfXhrError(xhr, "Unable to load ISO images."));
+    }).always(function () {
+        $("#vf-iso-loader").hide();
+    });
+}
+
+function vfIso(serviceId, systemUrl, mount, btn) {
+    vfPost(serviceId, systemUrl, mount ? "isoMount" : "isoEject", mount ? { isoId: $("#vf-iso-select").val() } : {}, "#vf-iso-alert", btn, function () {
+        setTimeout(function () { vfLoadIso(serviceId, systemUrl); }, 4000);
+    });
+}
+
+// =========================================================================
+// Firewall
+// =========================================================================
+
+var vfFirewallEnabled = false;
+function vfLoadFirewall(serviceId, systemUrl) {
+    $("#vf-fw-loader").show();
+    $.ajax({ type: "GET", dataType: "json", url: vfUrl(systemUrl, serviceId, "firewall") }).done(function (response) {
+        if (!response.success) {
+            vfShowAlert($("#vf-fw-alert"), "danger", response.errors || "Unable to load the firewall.");
+            return;
+        }
+        var d = response.data || {};
+        vfFirewallEnabled = !!d.enabled;
+        $("#vf-fw-badge").text(d.enabled ? "On" : "Off").toggleClass("vf-badge-active", !!d.enabled).toggleClass("vf-badge-off", !d.enabled);
+        $("#vf-fw-toggle").toggleClass("btn-primary", !d.enabled).toggleClass("vf-btn-outline-danger", !!d.enabled)
+            .find(".vf-btn-label").text(d.enabled ? "Turn firewall off" : "Turn firewall on");
+        var tbody = $("#vf-fw-table tbody").empty();
+        var rules = d.rules || [];
+        if (!rules.length) {
+            tbody.append('<tr><td colspan="6" class="text-muted">No rules yet. With no rules the firewall lets everything through.</td></tr>');
+        }
+        rules.forEach(function (r) {
+            var dir = r.direction === "in" ? "Incoming" : (r.direction === "out" ? "Outgoing" : "Both");
+            var addr = (r.direction === "out" ? r.destinationAddress : r.sourceAddress) || "Any";
+            var tr = $("<tr></tr>").toggleClass("text-muted", r.enabled === false);
+            tr.append($("<td></td>").text(dir + " (IPv" + r.ipType + ")"));
+            tr.append($("<td></td>").text(r.protocol === "all" ? "Any" : String(r.protocol || "").toUpperCase()));
+            tr.append($("<td></td>").text(r.destinationPort || "Any"));
+            tr.append($("<td></td>").text(addr));
+            tr.append($("<td></td>").text(r.action === "allow" ? "Allow" : (r.action === "reject" ? "Reject" : "Block")));
+            var cell = $('<td class="text-right text-nowrap"></td>');
+            if (r.locked) {
+                cell.append($('<span class="vf-badge vf-badge-info"></span>').text("Provider").attr("title", r.note || "Set by your provider"));
+            } else {
+                var t = $('<button type="button" class="btn btn-link btn-sm p-0 mr-2"></button>').text(r.enabled === false ? "Enable" : "Disable");
+                t.on("click", function () { vfFirewallCall(serviceId, systemUrl, "firewallRuleToggle", { ruleId: r.id, enabled: r.enabled === false ? "1" : "0" }, t); });
+                var del = $('<button type="button" class="btn btn-link btn-sm p-0 text-danger">Delete</button>');
+                del.on("click", function () { if (window.confirm("Delete this rule?")) vfFirewallCall(serviceId, systemUrl, "firewallRuleDelete", { ruleId: r.id }, del); });
+                cell.append(t).append(del);
+            }
+            tr.append(cell);
+            tbody.append(tr);
+        });
+        $("#vf-fw-body").show();
+    }).fail(function (xhr) {
+        vfShowAlert($("#vf-fw-alert"), "danger", vfXhrError(xhr, "Unable to load the firewall."));
+    }).always(function () {
+        $("#vf-fw-loader").hide();
+    });
+}
+
+function vfFirewallCall(serviceId, systemUrl, action, data, btn) {
+    vfPost(serviceId, systemUrl, action, data, "#vf-fw-alert", btn, function () {
+        vfLoadFirewall(serviceId, systemUrl);
+    });
+}
+
+function vfFirewallToggle(serviceId, systemUrl, btn) {
+    var turnOn = !vfFirewallEnabled;
+    if (!turnOn && !window.confirm("Turn the firewall off? All your rules stop filtering until you turn it back on.")) return;
+    vfFirewallCall(serviceId, systemUrl, "firewallToggle", { enabled: turnOn ? "1" : "0" }, btn);
+}
+
+function vfFirewallAdd(serviceId, systemUrl, btn) {
+    vfFirewallCall(serviceId, systemUrl, "firewallRuleAdd", {
+        direction: $("#vf-fw-direction").val(),
+        protocol: $("#vf-fw-protocol").val(),
+        port: $.trim($("#vf-fw-port").val()),
+        source: $.trim($("#vf-fw-source").val()),
+        ipType: $("#vf-fw-ip").val(),
+        ruleAction: $("#vf-fw-action").val()
+    }, btn);
+}
+
+// =========================================================================
+// Extra storage (Resources panel)
+// =========================================================================
+
+function vfLoadDisks(serviceId, systemUrl) {
+    $.ajax({ type: "GET", dataType: "json", url: vfUrl(systemUrl, serviceId, "disks") }).done(function (response) {
+        if (!response || !response.success) return;
+        var extra = (response.data || []).filter(function (d) { return !d.primary && d.status !== "deleting"; });
+        if (!extra.length) return;
+        $("#vf-res-disks").text(extra.map(function (d) { return d.sizeGb + " GB"; }).join(", "));
+        var pending = extra.filter(function (d) { return d.pendingAction; });
+        if (pending.length) {
+            $("#vf-res-disks-note").text("A storage change is waiting for the server to restart (" + pending.map(function (d) { return d.pendingSizeGb ? "growing to " + d.pendingSizeGb + " GB" : "new disk"; }).join(", ") + "). Shut it down and boot it to apply.").show();
+        } else {
+            $("#vf-res-disks-note").text("A separate disk inside your server (e.g. /dev/vdb). Format and mount it to use it.").show();
+        }
+        $("#vf-res-disks-item").show();
+    });
+}
+
+// =========================================================================
+// Admin: migration between hypervisors, backup now
+// =========================================================================
+
+function vfAdminPost(serviceId, systemUrl, action, data, out, onDone) {
+    $.ajax({ type: "POST", dataType: "json", url: vfUrl(systemUrl, serviceId, action, "admin"), data: data || {} })
+        .done(function (r) {
+            out.text(r && r.success ? (r.data && r.data.message) || "Done." : (r && r.errors) || "Failed.").css("color", r && r.success ? "#276900" : "#a94442");
+            if (r && r.success && onDone) onDone(r.data);
+        })
+        .fail(function (xhr) { out.text(vfXhrError(xhr, "Failed.")).css("color", "#a94442"); });
+}
+
+function vfAdminBackupNow(serviceId, systemUrl, btn) {
+    if (!window.confirm("Start a backup of this server now?")) return;
+    $(btn).prop("disabled", true);
+    vfAdminPost(serviceId, systemUrl, "adminBackupNow", {}, $("#vf-backup-admin-report"));
+    setTimeout(function () { $(btn).prop("disabled", false); }, 5000);
+}
+
+function vfAdminLoadMigration(serviceId, systemUrl) {
+    var box = $("#vf-mig-status");
+    $.ajax({ type: "GET", dataType: "json", url: vfUrl(systemUrl, serviceId, "migration", "admin") }).done(function (r) {
+        if (!r || !r.success) { box.html('<em class="text-muted"></em>').find("em").text((r && r.errors) || "Unable to load migration options."); return; }
+        var d = r.data.destinations || {};
+        var st = r.data.status || {};
+        box.empty();
+        var running = [["hybrid", st.hybrid], ["live", st.live]].filter(function (x) { return x[1] && x[1].active && x[1].migration; });
+        running.forEach(function (x) {
+            var type = x[0], m = x[1].migration;
+            var line = $("<div></div>").text(type.charAt(0).toUpperCase() + type.slice(1) + " migration: " + (m.state || m.status) + (m.progress !== undefined ? " (" + m.progress + "%)" : "") + (m.lastError ? " - " + m.lastError : ""));
+            (m.actions || []).filter(function (a) { return ["complete", "revert", "cancel", "retry", "abort", "resume"].indexOf(a) !== -1; }).forEach(function (a) {
+                var b = $('<button type="button" class="btn btn-default btn-xs" style="margin-left:6px"></button>').text(a);
+                b.on("click", function () {
+                    if (!window.confirm("Run '" + a + "' on this migration?")) return;
+                    vfAdminPost(serviceId, systemUrl, "migrationAction", { type: type, migrationAction: a }, $("#vf-mig-report"), function () { setTimeout(function () { vfAdminLoadMigration(serviceId, systemUrl); }, 3000); });
+                });
+                line.append(b);
+            });
+            box.append(line);
+        });
+        if (running.length) return;
+        if (!d.migratable) { box.append($('<em class="text-muted"></em>').text(d.reason || "This server cannot be migrated right now.")); return; }
+        var sel = $("#vf-mig-dest").empty();
+        (d.destinations || []).filter(function (h) { return h.available && !h.disabled && !h.maintenance; }).forEach(function (h) {
+            sel.append($("<option></option>").val(h.id).text(h.name + " (" + ((h.group && h.group.name) || "group " + (h.group && h.group.id)) + ")"));
+        });
+        if (!sel.children().length) { box.append('<em class="text-muted">No available destination.</em>'); return; }
+        box.append('<em class="text-muted">No migration running.</em>');
+        $("#vf-mig-start").show();
+    }).fail(function (xhr) { box.text(vfXhrError(xhr, "Unable to load migration options.")); });
+}
+
+function vfAdminMigrationStart(serviceId, systemUrl) {
+    var dest = $("#vf-mig-dest option:selected").text();
+    var type = $("#vf-mig-type").val();
+    if (!window.confirm("Start a " + type + " migration to " + dest + "? The customer is emailed.")) return;
+    vfAdminPost(serviceId, systemUrl, "migrationStart", { destinationId: $("#vf-mig-dest").val(), type: type }, $("#vf-mig-report"), function () {
+        $("#vf-mig-start").hide();
+        setTimeout(function () { vfAdminLoadMigration(serviceId, systemUrl); }, 4000);
+    });
+}

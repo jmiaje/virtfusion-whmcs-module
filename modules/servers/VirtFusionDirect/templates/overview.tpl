@@ -1,5 +1,6 @@
 <link href="{$systemURL}modules/servers/VirtFusionDirect/templates/css/module.css?v={$smarty.now}" rel="stylesheet">
 <script src="{$systemURL}modules/servers/VirtFusionDirect/templates/js/module.js?v={$smarty.now}"></script>
+<script>window.vfCtx = { serviceId: '{$serviceid}', systemUrl: '{$systemURL}' };</script>
 
 {if $serviceStatus eq 'Active'}
 
@@ -78,6 +79,9 @@
         <button type="button" class="vf-tab" role="tab" id="vf-tabbtn-performance" data-vf-tab="vf-tab-performance" aria-selected="false" aria-controls="vf-tab-performance">Performance</button>
         <button type="button" class="vf-tab" role="tab" id="vf-tabbtn-vnc" data-vf-tab="vf-tab-vnc" aria-selected="false" aria-controls="vf-tab-vnc">VNC</button>
         <button type="button" class="vf-tab" role="tab" id="vf-tabbtn-network" data-vf-tab="vf-tab-network" aria-selected="false" aria-controls="vf-tab-network">Network</button>
+        <button type="button" class="vf-tab" role="tab" id="vf-tabbtn-backups" data-vf-tab="vf-tab-backups" aria-selected="false" aria-controls="vf-tab-backups">Backups</button>
+        <button type="button" class="vf-tab" role="tab" id="vf-tabbtn-recovery" data-vf-tab="vf-tab-recovery" aria-selected="false" aria-controls="vf-tab-recovery">Recovery</button>
+        <button type="button" class="vf-tab" role="tab" id="vf-tabbtn-firewall" data-vf-tab="vf-tab-firewall" aria-selected="false" aria-controls="vf-tab-firewall">Firewall</button>
         <button type="button" class="vf-tab" role="tab" id="vf-tabbtn-manage" data-vf-tab="vf-tab-manage" aria-selected="false" aria-controls="vf-tab-manage">Manage</button>
         {if $selfServiceMode > 0}
         <button type="button" class="vf-tab" role="tab" id="vf-tabbtn-selfservice" data-vf-tab="vf-tab-selfservice" aria-selected="false" aria-controls="vf-tab-selfservice">Self-Service</button>
@@ -86,6 +90,9 @@
 
     {* ============================= Overview tab ============================= *}
     <div class="vf-tab-pane vf-tab-pane-active" id="vf-tab-overview" role="tabpanel" aria-labelledby="vf-tabbtn-overview">
+
+        {* Bandwidth notice: shown by vfApplyTrafficNotice() from 80% of the month's allowance. *}
+        <div id="vf-traffic-notice" class="alert mb-2" style="display:none;"></div>
 
         {* Server Overview Panel *}
         <div id="vf-sec-overview" class="panel card panel-default mb-2">
@@ -237,6 +244,13 @@
                                 <span class="vf-bold vf-row-label"><svg class="vf-row-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"></ellipse><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"></path></svg>Storage</span>
                                 <span id="vf-res-storage"></span>
                             </div>
+                        </div>
+                        <div class="vf-resource-item mb-3" id="vf-res-disks-item" style="display:none;">
+                            <div class="d-flex justify-content-between mb-1">
+                                <span class="vf-bold vf-row-label"><svg class="vf-row-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"></ellipse><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 11v8c0 1.7 3.6 3 8 3s8-1.3 8-3v-8"></path></svg>Extra storage</span>
+                                <span id="vf-res-disks"></span>
+                            </div>
+                            <div id="vf-res-disks-note" class="vf-small text-muted" style="display:none;"></div>
                         </div>
                     </div>
                     <div class="col-md-6">
@@ -409,6 +423,25 @@
                     vfLoadTrafficStats('{$serviceid}', '{$systemURL}');
                 }
                 </script>
+            </div>
+        </div>
+
+        {* Extra bandwidth for this month: a one-off traffic block, billed on an invoice and
+           added when it is paid. Hidden for unmetered servers and when no price is set. *}
+        <div id="vf-sec-topup" class="panel card panel-default mb-2" style="display:none;">
+            <div class="panel-heading card-header">
+                <h3 class="panel-title card-title m-0">Need more bandwidth this month?</h3>
+            </div>
+            <div class="panel-body card-body p-4">
+                <p class="vf-small text-muted mb-3">Add bandwidth to the current month only; it ends with the month. It is added as soon as the invoice is paid, and lifts any slowdown at once.</p>
+                <div id="vf-topup-alert" class="alert" style="display:none;"></div>
+                <div class="form-inline" style="gap:8px;">
+                    <select id="vf-topup-tb" class="form-control form-control-sm"></select>
+                    <button type="button" class="btn btn-primary btn-sm d-flex align-items-center" onclick="vfBuy('{$serviceid}','{$systemURL}','trafficBuy',{ tb: $('#vf-topup-tb').val() },'#vf-topup-alert',this)">
+                        <span class="spinner-border spinner-border-sm vf-spinner-margin vf-btn-spinner" style="display:none;"></span>
+                        Buy
+                    </button>
+                </div>
             </div>
         </div>
 
@@ -641,24 +674,149 @@
                         }
                         </script>
                     </div>
-                    <div class="col-12" id="vf-backups-section" style="display:none;">
-                        <hr>
-                        <h5 class="vf-bold">Backups</h5>
-                        <div id="vf-backups-loader"><div class="spinner-border spinner-border-sm"></div></div>
-                        <div id="vf-backups-timeline" class="vf-timeline"></div>
-                        <button id="vf-backups-show-all" class="btn btn-sm btn-link" style="display:none;" onclick="$('.vf-timeline-item-hidden').show(); $(this).hide();">Show all</button>
-                    </div>
-                    <script>
-                    if (typeof vfLoadBackups === 'function') {
-                        vfLoadBackups('{$serviceid}', '{$systemURL}');
-                    }
-                    </script>
+                    {* Backups moved to their own tab (Backup Manager restore points). *}
                 </div>
             </div>
         </div>
 
     </div>
 
+    {* ============================== Backups tab ============================== *}
+    <div class="vf-tab-pane" id="vf-tab-backups" role="tabpanel" aria-labelledby="vf-tabbtn-backups" style="display:none;" data-vf-lazy="vfLoadBackups">
+        <div id="vf-sec-backups" class="panel card panel-default mb-2">
+            <div class="panel-heading card-header">
+                <h3 class="panel-title card-title m-0">Backups</h3>
+            </div>
+            <div class="panel-body card-body p-4">
+                <p class="vf-small text-muted mb-3">Your server is backed up on a schedule. Restore it to any point below, or take an extra backup now (for example before a big change).</p>
+                <div id="vf-backups-alert" class="alert" style="display:none;"></div>
+                <div id="vf-backups-jobs" class="mb-3" style="display:none;"></div>
+                <div id="vf-backup-buy-wrap" style="display:none;">
+                    <div class="d-flex flex-wrap align-items-center mb-3" style="gap:10px;">
+                        <button id="vf-backup-buy-btn" type="button" class="btn btn-primary btn-sm d-flex align-items-center" onclick="vfBuy('{$serviceid}','{$systemURL}','backupBuy',null,'#vf-backups-alert',this)">
+                            <span class="spinner-border spinner-border-sm vf-spinner-margin vf-btn-spinner" style="display:none;"></span>
+                            Back up now <span id="vf-backup-buy-price" class="ml-1"></span>
+                        </button>
+                        <span class="vf-small text-muted">Billed once; the backup starts as soon as the invoice is paid.</span>
+                    </div>
+                </div>
+                <div id="vf-backups-loader"><div class="spinner-border spinner-border-sm"></div></div>
+                <div id="vf-backups-empty" class="text-muted" style="display:none;">No backups yet.</div>
+                <div class="table-responsive">
+                    <table id="vf-backups-table" class="table table-sm vf-table" style="display:none;">
+                        <thead><tr><th>Date</th><th>Type</th><th>Size</th><th></th></tr></thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    {* ============================== Recovery tab ============================= *}
+    <div class="vf-tab-pane" id="vf-tab-recovery" role="tabpanel" aria-labelledby="vf-tabbtn-recovery" style="display:none;" data-vf-lazy="vfLoadRecovery">
+        <div id="vf-sec-rescue" class="panel card panel-default mb-2">
+            <div class="panel-heading card-header">
+                <h3 class="panel-title card-title m-0">Rescue mode <span id="vf-rescue-badge" class="vf-badge" style="float:right;"></span></h3>
+            </div>
+            <div class="panel-body card-body p-4">
+                <p class="vf-small text-muted mb-3">Locked out, or the server won't boot? Rescue mode restarts it into a small Linux system with your disks attached, so you can fix files, reset a firewall or copy data off. Leave rescue mode to boot normally again.</p>
+                <div id="vf-rescue-alert" class="alert" style="display:none;"></div>
+                <div id="vf-rescue-loader"><div class="spinner-border spinner-border-sm"></div></div>
+                <div id="vf-rescue-off" style="display:none;">
+                    <div class="form-inline mb-2" id="vf-rescue-image-wrap" style="display:none;">
+                        <label class="vf-small mr-2" for="vf-rescue-image">Rescue system</label>
+                        <select id="vf-rescue-image" class="form-control form-control-sm"></select>
+                    </div>
+                    <button type="button" class="btn btn-warning btn-sm d-flex align-items-center" onclick="vfRescue('{$serviceid}','{$systemURL}',true,this)">
+                        <span class="spinner-border spinner-border-sm vf-spinner-margin vf-btn-spinner" style="display:none;"></span>
+                        Start rescue mode
+                    </button>
+                </div>
+                <div id="vf-rescue-on" style="display:none;">
+                    <p class="vf-small text-muted mb-2">Work in the rescue system from the VNC console (VNC tab), or over SSH with the login below where its address is reachable.</p>
+                    <div id="vf-rescue-login" class="vf-rescue-login mb-3" style="display:none;"></div>
+                    <p id="vf-rescue-booting" class="vf-small text-muted" style="display:none;">The rescue system is starting. The login appears here (and is emailed to you) once it has booted.</p>
+                    <button type="button" class="btn vf-btn-outline-danger btn-sm d-flex align-items-center" onclick="vfRescue('{$serviceid}','{$systemURL}',false,this)">
+                        <span class="spinner-border spinner-border-sm vf-spinner-margin vf-btn-spinner" style="display:none;"></span>
+                        Leave rescue mode
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <div id="vf-sec-iso" class="panel card panel-default mb-2">
+            <div class="panel-heading card-header">
+                <h3 class="panel-title card-title m-0">ISO image</h3>
+            </div>
+            <div class="panel-body card-body p-4">
+                <p class="vf-small text-muted mb-3">Boot your server from an installer or tool image. Mount it, restart the server, and use the VNC console to work with it. Eject it to boot from your disk again.</p>
+                <div id="vf-iso-alert" class="alert" style="display:none;"></div>
+                <div id="vf-iso-loader"><div class="spinner-border spinner-border-sm"></div></div>
+                <div id="vf-iso-mounted" style="display:none;">
+                    <p class="mb-2">Mounted: <strong id="vf-iso-mounted-name"></strong></p>
+                    <button type="button" class="btn vf-btn-outline-danger btn-sm d-flex align-items-center" onclick="vfIso('{$serviceid}','{$systemURL}',false,this)">
+                        <span class="spinner-border spinner-border-sm vf-spinner-margin vf-btn-spinner" style="display:none;"></span>
+                        Eject ISO
+                    </button>
+                </div>
+                <div id="vf-iso-unmounted" style="display:none;">
+                    <div id="vf-iso-none" class="text-muted" style="display:none;">No ISO images are available for your server. Contact support if you need one.</div>
+                    <div id="vf-iso-pick" class="form-inline" style="display:none; gap:8px;">
+                        <select id="vf-iso-select" class="form-control form-control-sm"></select>
+                        <button type="button" class="btn btn-primary btn-sm d-flex align-items-center" onclick="vfIso('{$serviceid}','{$systemURL}',true,this)">
+                            <span class="spinner-border spinner-border-sm vf-spinner-margin vf-btn-spinner" style="display:none;"></span>
+                            Mount
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    {* ============================== Firewall tab ============================= *}
+    <div class="vf-tab-pane" id="vf-tab-firewall" role="tabpanel" aria-labelledby="vf-tabbtn-firewall" style="display:none;" data-vf-lazy="vfLoadFirewall">
+        <div id="vf-sec-firewall" class="panel card panel-default mb-2">
+            <div class="panel-heading card-header">
+                <h3 class="panel-title card-title m-0">Firewall <span id="vf-fw-badge" class="vf-badge" style="float:right;"></span></h3>
+            </div>
+            <div class="panel-body card-body p-4">
+                <p class="vf-small text-muted mb-3">Filter traffic before it reaches your server. Rules run top to bottom; the first one that matches decides. Rules marked <em>Provider</em> are set by us and can't be changed.</p>
+                <div id="vf-fw-alert" class="alert" style="display:none;"></div>
+                <div id="vf-fw-loader"><div class="spinner-border spinner-border-sm"></div></div>
+                <div id="vf-fw-body" style="display:none;">
+                    <div class="d-flex flex-wrap mb-3" style="gap:8px;">
+                        <button id="vf-fw-toggle" type="button" class="btn btn-sm d-flex align-items-center" onclick="vfFirewallToggle('{$serviceid}','{$systemURL}',this)">
+                            <span class="spinner-border spinner-border-sm vf-spinner-margin vf-btn-spinner" style="display:none;"></span>
+                            <span class="vf-btn-label"></span>
+                        </button>
+                        <button type="button" class="btn btn-default btn-sm d-flex align-items-center" onclick="vfFirewallCall('{$serviceid}','{$systemURL}','firewallApply',null,this)">
+                            <span class="spinner-border spinner-border-sm vf-spinner-margin vf-btn-spinner" style="display:none;"></span>
+                            Re-apply rules
+                        </button>
+                    </div>
+                    <div class="table-responsive">
+                        <table id="vf-fw-table" class="table table-sm vf-table">
+                            <thead><tr><th>Direction</th><th>Protocol</th><th>Port</th><th>Address</th><th>Action</th><th></th></tr></thead>
+                            <tbody></tbody>
+                        </table>
+                    </div>
+                    <h5 class="vf-bold mt-3">Add a rule</h5>
+                    <div class="form-row">
+                        <div class="col-6 col-md-2 mb-2"><select id="vf-fw-direction" class="form-control form-control-sm"><option value="in">Incoming</option><option value="out">Outgoing</option></select></div>
+                        <div class="col-6 col-md-2 mb-2"><select id="vf-fw-protocol" class="form-control form-control-sm"><option value="tcp">TCP</option><option value="udp">UDP</option><option value="icmp">ICMP</option><option value="all">Any</option></select></div>
+                        <div class="col-6 col-md-2 mb-2"><input id="vf-fw-port" class="form-control form-control-sm" placeholder="Port, e.g. 443" maxlength="11"></div>
+                        <div class="col-6 col-md-3 mb-2"><input id="vf-fw-source" class="form-control form-control-sm" placeholder="Address (any if empty)" maxlength="49"></div>
+                        <div class="col-6 col-md-1 mb-2"><select id="vf-fw-ip" class="form-control form-control-sm"><option value="4">IPv4</option><option value="6">IPv6</option></select></div>
+                        <div class="col-6 col-md-2 mb-2"><select id="vf-fw-action" class="form-control form-control-sm"><option value="allow">Allow</option><option value="deny">Block</option></select></div>
+                    </div>
+                    <button type="button" class="btn btn-primary btn-sm d-flex align-items-center" onclick="vfFirewallAdd('{$serviceid}','{$systemURL}',this)">
+                        <span class="spinner-border spinner-border-sm vf-spinner-margin vf-btn-spinner" style="display:none;"></span>
+                        Add rule
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
     {if $selfServiceMode > 0}
     {* ============================= Self-Service tab ========================== *}
     <div class="vf-tab-pane" id="vf-tab-selfservice" role="tabpanel" aria-labelledby="vf-tabbtn-selfservice" style="display:none;">

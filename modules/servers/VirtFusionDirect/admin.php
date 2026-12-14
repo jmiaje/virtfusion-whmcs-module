@@ -47,7 +47,15 @@ try {
 
     $vf->adminOnly();
 
-    switch ($vf->validateAction(true)) {
+    $action = $vf->validateAction(true);
+
+    // VirtFusion 8 features for staff (migration, backup now, disks, control server health).
+    if (in_array($action, ['migration', 'migrationStart', 'migrationAction', 'adminBackupNow', 'adminDisks', 'controlStatus'], true)) {
+        require __DIR__ . '/admin-features.php';
+        exit;
+    }
+
+    switch ($action) {
 
         /**
          * Get server information.

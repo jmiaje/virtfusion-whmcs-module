@@ -65,6 +65,44 @@ class Module
     private $catalogueCp = null;
 
     /**
+     * The panel's reason for the last refused call, when a method stores one (e.g. a power
+     * action on a suspended server), so client.php can show it instead of a generic failure.
+     *
+     * @var string|null
+     */
+    public $lastApiError = null;
+
+    /**
+     * The human message in a decoded VirtFusion error body, which comes as {"msg": "..."} on
+     * older endpoints and {"errors": ["..."]} or {"errors": {"field": ["..."]}} on newer ones.
+     */
+    public static function apiErrorMessage($body): ?string
+    {
+        if (! is_array($body)) {
+            return null;
+        }
+        if (isset($body['msg']) && is_string($body['msg']) && $body['msg'] !== '') {
+            return $body['msg'];
+        }
+        $errors = $body['errors'] ?? null;
+        if (is_string($errors) && $errors !== '') {
+            return $errors;
+        }
+        if (is_array($errors)) {
+            $flat = [];
+            array_walk_recursive($errors, function ($v) use (&$flat) {
+                if (is_string($v) && $v !== '') {
+                    $flat[] = $v;
+                }
+            });
+
+            return $flat ? implode(' ', array_slice($flat, 0, 3)) : null;
+        }
+
+        return null;
+    }
+
+    /**
      * Initialises the module and ensures the database schema is up to date.
      */
     public function __construct()
@@ -325,6 +363,10 @@ class Module
                         // Only the direction(s) the server's policy counts, so "used" matches its allowance.
                         $serverObj->data->trafficUsedBytes = $counted;
                     }
+                    // Bandwidth bought for this period (traffic blocks) is not in the allowance.
+                    $serverObj->data->trafficBlocksGb = is_array($current)
+                        ? (int) array_sum(array_map(fn ($b) => (int) ($b['traffic'] ?? 0), (array) ($current['blocks'] ?? [])))
+                        : 0;
                     if (isset($trafficJson['data']['trafficBytesPerGb']) && is_numeric($trafficJson['data']['trafficBytesPerGb'])) {
                         $serverObj->data->trafficBytesPerGb = (int) $trafficJson['data']['trafficBytesPerGb'];
                     }
@@ -364,9 +406,18 @@ class Module
             $data = $ctx['request']->post($ctx['cp']['url'] . '/servers/' . $ctx['serverId'] . '/power/' . $action);
             Log::insert(__FUNCTION__ . ':' . $action, $ctx['request']->getRequestInfo(), $data);
 
-            $httpCode = $ctx['request']->getRequestInfo('http_code');
+            $httpCode = (int) $ctx['request']->getRequestInfo('http_code');
             if ($httpCode == 200 || $httpCode == 204) {
                 return json_decode($data) ?: (object) ['success' => true];
+            }
+
+            // 423 (VirtFusion 8.0.0): the server is suspended or has tasks queued. Keep the
+            // panel's reason so the client area can say why instead of "failed".
+            if ($httpCode === 423) {
+                $reason = (string) self::apiErrorMessage(json_decode((string) $data, true));
+                $this->lastApiError = stripos($reason, 'suspend') !== false
+                    ? 'Your server is suspended, so it cannot be started or stopped. Please contact support or pay any overdue invoice.'
+                    : 'Your server is busy with another task' . ($reason !== '' ? ' (' . $reason . ')' : '') . '. Please try again in a few minutes.';
             }
 
             return false;
@@ -870,6 +921,49 @@ class Module
         };
 
         return isset($period[$key]) && is_numeric($period[$key]) ? (int) $period[$key] : null;
+    }
+
+    /** One unit of the "Extra Storage" quantity option, in GB of a second NVMe disk. */
+    public const STORAGE_ADDON_GB_PER_UNIT = 10;
+
+    /**
+     * Units of extra storage the service has bought: the "Extra Storage" quantity option (or the
+     * name mapped to 'storageAddon' in config/ConfigOptionMapping.php). Null when the product does
+     * not offer it. The storage is a second disk (Features::ensureExtraDisk()), never the primary.
+     */
+    public static function storageAddonUnits(array $params): ?int
+    {
+        $value = $params['configoptions'][self::configOptionName('storageAddon', 'Extra Storage')] ?? null;
+
+        return is_numeric($value) ? max(0, (int) $value) : null;
+    }
+
+    /**
+     * Give the server the extra disk the customer bought (create or grow; never shrink or remove,
+     * which would destroy data: a reduction goes to the staff To-Do list instead). Runs at the
+     * server's next power change. Returns null when done, else the reason for WHMCS.
+     */
+    public function syncExtraStorage(int $serviceID, int $units): ?string
+    {
+        $r = (new Features)->ensureExtraDisk($serviceID, $units * self::STORAGE_ADDON_GB_PER_UNIT);
+        if (! $r['ok']) {
+            return 'Setting up the extra storage failed: ' . $r['error'];
+        }
+        if ($r['action'] === 'kept') {
+            $what = $units > 0 ? 'reduced to ' . ($units * self::STORAGE_ADDON_GB_PER_UNIT) . ' GB' : 'removed';
+            logActivity('VirtFusion: extra storage ' . $what . ' on service #' . $serviceID . '; the disk was left as is (shrinking deletes data).');
+            try {
+                \WHMCS\Database\Capsule::table('tbltodolist')->insert([
+                    'date' => date('Y-m-d'), 'title' => 'VirtFusion: extra storage ' . $what . ' on service #' . $serviceID,
+                    'description' => 'The customer now pays for less extra storage, but the disk was not shrunk or removed automatically because that deletes data. Agree it with the customer, then change the disk in VirtFusion.',
+                    'admin' => 0, 'status' => 'Pending', 'duedate' => date('Y-m-d'),
+                ]);
+            } catch (\Exception $e) {
+                Log::insert(__FUNCTION__ . ':todo', [], $e->getMessage());
+            }
+        }
+
+        return null;
     }
 
     /** The allowance with the extra traffic added, in GB. A base of 0 (unlimited) stays unlimited. */
