@@ -118,6 +118,23 @@ class Features extends Module
         return $r;
     }
 
+    /**
+     * The server's VirtFusion backup plan, which schedules its backups and holds on-demand ones:
+     * ['ok' => true, 'plan' => ['id' => int, 'name' => string]|null]. Not ok when the panel
+     * could not be asked, so callers can tell "no plan" from "unknown".
+     */
+    public function backupPlan(int $serviceID): array
+    {
+        $r = $this->serviceCall($serviceID, 'GET', '');
+        if (! $r['ok']) {
+            return ['ok' => false, 'plan' => null, 'error' => $r['error']];
+        }
+        $plan = $r['data']['backupPlan'] ?? null;
+        $id = is_array($plan) && is_numeric($plan['id'] ?? null) ? (int) $plan['id'] : 0;
+
+        return ['ok' => true, 'plan' => $id > 0 ? ['id' => $id, 'name' => (string) ($plan['name'] ?? '')] : null, 'error' => null];
+    }
+
     /** The server's latest Backup Manager jobs (backup / restore), newest first. */
     public function backupJobs(int $serviceID, int $limit = 5): array
     {

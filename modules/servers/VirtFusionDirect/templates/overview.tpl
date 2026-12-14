@@ -724,7 +724,8 @@
                 <h3 class="panel-title card-title m-0">Backups</h3>
             </div>
             <div class="panel-body card-body p-4">
-                <p class="vf-small text-muted mb-3">Your server is backed up on a schedule. Restore it to any point below, or take an extra backup now (for example before a big change).</p>
+                <p id="vf-backups-intro-plan" class="vf-small text-muted mb-3" style="display:none;">Your server is backed up on a schedule. Restore it to any point below, or take an extra backup now (for example before a big change).</p>
+                <p id="vf-backups-intro-none" class="vf-small text-muted mb-3" style="display:none;">Your server has no scheduled backups. Keep your own copies of anything important, and contact support if you would like backups added.</p>
                 <div id="vf-backups-alert" class="alert" style="display:none;"></div>
                 <div id="vf-backups-jobs" class="mb-3" style="display:none;"></div>
                 <div id="vf-backup-buy-wrap" style="display:none;">
