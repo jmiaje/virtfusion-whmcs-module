@@ -25,7 +25,6 @@
  *   AfterModuleCreate           — Stock refresh + order auto-accept after a VPS provisions
  *   AfterModuleTerminate        — Stock refresh after a VPS is destroyed
  *   ClientAreaPageCart          — Lazy per-product stock refresh during the order flow
- *   ShoppingCartValidateCheckout — blocks checkout until OS is selected
  *   ClientAreaFooterOutput      — injects the OS/SSH-key gallery on order form
  *
  * FAILURE SEMANTICS
@@ -282,65 +281,6 @@ add_hook('ClientAreaPageCart', 1, function ($vars) {
     }
 
     return null;
-});
-
-/**
- * Shopping Cart Validation Hook
- *
- * Validates that an operating system has been selected before checkout
- * for all VirtFusion products in the cart.
- */
-add_hook('ShoppingCartValidateCheckout', 1, function ($vars) {
-    $errors = [];
-
-    try {
-        if (! isset($_SESSION['cart']['products']) || ! is_array($_SESSION['cart']['products'])) {
-            return $errors;
-        }
-
-        foreach ($_SESSION['cart']['products'] as $key => $product) {
-            $pid = $product['pid'] ?? null;
-            if (! $pid) {
-                continue;
-            }
-
-            $dbProduct = Capsule::table('tblproducts')
-                ->where('id', $pid)
-                ->where('servertype', 'VirtFusionDirect')
-                ->first();
-
-            if (! $dbProduct) {
-                continue;
-            }
-
-            // Check if Initial Operating System custom field has a value
-            if (isset($product['customfields']) && is_array($product['customfields'])) {
-                $osSelected = false;
-                $customFields = Capsule::table('tblcustomfields')
-                    ->where('relid', $pid)
-                    ->where('type', 'product')
-                    ->get();
-
-                foreach ($customFields as $field) {
-                    if (strtolower(str_replace(' ', '', $field->fieldname)) === 'initialoperatingsystem') {
-                        $fieldValue = $product['customfields'][$field->id] ?? '';
-                        if (! empty($fieldValue) && is_numeric($fieldValue)) {
-                            $osSelected = true;
-                        }
-                        break;
-                    }
-                }
-
-                if (! $osSelected) {
-                    $errors[] = 'Please select an Operating System for your VPS order.';
-                }
-            }
-        }
-    } catch (Exception $e) {
-        // Don't block checkout on internal errors
-    }
-
-    return $errors;
 });
 
 /**
@@ -852,77 +792,7 @@ add_hook('ClientAreaFooterOutput', 1, function ($vars) {
     }
 });
 
-/**
- * Inject a "On This Page" jump-link group into the client area sidebar
- * when the customer is viewing a VirtFusionDirect product details page.
- *
- * Replaces the previous inline horizontal nav strip — sidebar placement
- * keeps the links visible while scrolling the long product details page.
- *
- * Static rendering: every known section anchor is added regardless of
- * whether its panel is visible. JS (vfBuildSectionNav in module.js) walks
- * the rendered links post-load and hides the parent <li> for any target
- * panel that isn't visible (Resources/VNC/Self-Service when their data
- * hasn't loaded; rDNS when PowerDNS isn't enabled at the template level).
- *
- * Filtered to productdetails for VF services so we don't pollute the
- * sidebar on unrelated pages or non-VF service detail pages.
- */
-add_hook('ClientAreaPrimarySidebar', 1, function ($primarySidebar) {
-    try {
-        $action = $_REQUEST['action'] ?? '';
-        $serviceId = (int) ($_REQUEST['id'] ?? 0);
-        if ($action !== 'productdetails' || $serviceId <= 0) {
-            return;
-        }
-
-        // Verify this is a VirtFusionDirect service before adding our links.
-        $isVf = Capsule::table('tblhosting AS h')
-            ->join('tblproducts AS p', 'h.packageid', '=', 'p.id')
-            ->where('h.id', $serviceId)
-            ->where('p.servertype', 'VirtFusionDirect')
-            ->exists();
-        if (! $isVf) {
-            return;
-        }
-
-        // High order pushes us below the standard "Manage Product" entries.
-        $jump = $primarySidebar->addChild('VfJumpTo', [
-            'label' => 'On This Page',
-            'order' => 80,
-        ]);
-
-        // VNC deliberately excluded — its panel sits at the very top of
-        // the page, so a sidebar jump-link would just scroll the customer
-        // past everything else they care about. The other entries are
-        // ordered to match the page's vertical flow.
-        $items = [
-            ['Overview',         'vf-sec-overview'],
-            ['Traffic',          'vf-sec-traffic'],
-            ['Live Stats',       'vf-sec-livestats'],
-            ['Power',            'vf-sec-power'],
-            ['Manage',           'vf-sec-manage'],
-            ['Rebuild',          'vf-sec-rebuild'],
-            ['Reverse DNS',      'vf-sec-rdns'],
-            ['Resources',        'vf-resources-panel'],
-            ['Billing & Usage',  'vf-selfservice-panel'],
-            ['Billing Overview', 'vf-sec-billing'],
-        ];
-
-        foreach ($items as $i => $item) {
-            $child = $jump->addChild('vfsec-' . $item[1], [
-                'label' => $item[0],
-                'uri' => '#' . $item[1],
-                'order' => ($i + 1) * 10,
-            ]);
-            // data-vf-target lets the smooth-scroll handler in module.js find
-            // these links generically (same selector covers both inline and
-            // sidebar nav). Class is duplicated for legacy CSS that may key
-            // on .vf-nav-link.
-            $child->setAttribute('data-vf-target', $item[1]);
-            $child->setClass('vf-nav-link');
-        }
-    } catch (Throwable $e) {
-        // Silent failure — sidebar customisation must never break the page.
-    }
-});
+// A ClientAreaPrimarySidebar "Jump to Tab" hook previously lived here,
+// injecting deep-links to each dashboard tab into the WHMCS Actions sidebar.
+// Removed — with the tabs visible directly on the page, a sidebar copy of
+// the same navigation was redundant and easy to miss besides.

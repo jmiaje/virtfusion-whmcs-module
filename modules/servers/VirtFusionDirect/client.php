@@ -117,13 +117,31 @@ try {
                 break;
             }
 
-            $vf->requireProvisionedService($serviceID);
+            // Unlike every other client.php action, a missing VF server here
+            // isn't an error state to hard-fail on (409) — it's the normal,
+            // expected condition right after checkout before provisioning
+            // finishes. Read paths get a friendly 200 the client area can
+            // render nicely; requireProvisionedService()'s hard 409 stays in
+            // effect on every mutating action (power, rebuild, etc.).
+            if (! $vf->isServiceProvisioned($serviceID)) {
+                $vf->output(['success' => true, 'data' => ['provisioned' => false]], true, true, 200);
+                break;
+            }
 
             $data = $vf->fetchServerData($serviceID);
 
             if ($data) {
                 $vf->updateWhmcsServiceParamsOnServerObject($serviceID, $data);
-                $vf->output(['success' => true, 'data' => (new ServerResource)->process($data)], true, true, 200);
+                $resource = (new ServerResource)->process($data);
+                $resource['provisioned'] = true;
+                // Only spend the extra (cached) API call checking account-wide
+                // IPv6 block capacity when this server doesn't already have an
+                // IPv6 subnet assigned — see checkIpv6BlocksExist()'s docblock
+                // for why this can only ever be a soft "may be available" hint.
+                if (empty($resource['networkDetail']['ipv6'])) {
+                    $resource['networkDetail']['ipv6BlocksExist'] = $vf->checkIpv6BlocksExist();
+                }
+                $vf->output(['success' => true, 'data' => $resource], true, true, 200);
                 break;
             }
 
@@ -216,11 +234,22 @@ try {
             $vf->requireRateLimit('rebuild:' . $serviceID, 60);
 
             $osId = isset($_POST['osId']) ? (int) $_POST['osId'] : 0;
-            $hostname = isset($_POST['hostname']) ? preg_replace('/[^a-zA-Z0-9.\-]/', '', $_POST['hostname']) : null;
+            $hostname = isset($_POST['hostname']) ? preg_replace('/[^a-zA-Z0-9.\-]/', '', $_POST['hostname']) : '';
             $sshKey = isset($_POST['sshKey']) ? trim((string) $_POST['sshKey']) : null;
 
             if ($osId <= 0) {
                 $vf->output(['success' => false, 'errors' => 'Invalid operating system ID'], true, true, 400);
+                break;
+            }
+
+            // Required (client-area UI always supplies one — see #vf-rebuild-hostname
+            // in overview.tpl): VirtFusion's /build endpoint 422s with an unhelpful
+            // empty errors[] body when a server has no hostname yet and none is
+            // supplied. Validating here gives a specific, actionable message instead
+            // of forwarding a doomed request upstream. See the "Hostname gotcha" note
+            // in CLAUDE.md.
+            if ($hostname === '' || strlen($hostname) > 253 || ! preg_match('/^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)*$/', $hostname)) {
+                $vf->output(['success' => false, 'errors' => 'Please enter a valid hostname'], true, true, 400);
                 break;
             }
 
@@ -271,6 +300,130 @@ try {
                 Log::insert('sshKeys', [], $e->getMessage());
                 $vf->output(['success' => true, 'data' => []], true, true, 200);
             }
+            break;
+
+            /**
+             * Add an SSH key to the customer's VirtFusion account. Account-level
+             * (not server-level) — the key becomes available as an option on
+             * every future rebuild, but is NOT retroactively injected into any
+             * currently-running server.
+             */
+        case 'sshKeyAdd':
+
+            // Mutation: anti-CSRF. Rate-limited per CLIENT (not per-service —
+            // SSH keys live on the VirtFusion account, not a specific server)
+            // so a runaway script can't spam key-creation requests.
+            $vf->requirePost();
+            $vf->requireSameOrigin();
+
+            $serviceID = $vf->validateServiceID(true);
+
+            $clientId = $vf->validateUserOwnsService($serviceID);
+            if (! $clientId) {
+                $vf->output(['success' => false, 'errors' => 'service <> owner mismatch'], true, true, 403);
+                break;
+            }
+
+            $vf->requireProvisionedService($serviceID);
+            $vf->requireRateLimit('sshKeyAdd:' . $clientId, 5);
+
+            $sshKeyName = isset($_POST['name']) ? trim((string) $_POST['name']) : '';
+            if ($sshKeyName === '') {
+                $sshKeyName = 'WHMCS-' . date('Y-m-d');
+            }
+            if (strlen($sshKeyName) > 64 || preg_match('/[\x00-\x1F\x7F]/', $sshKeyName)) {
+                $vf->output(['success' => false, 'errors' => 'Invalid key name'], true, true, 400);
+                break;
+            }
+
+            $sshPublicKey = isset($_POST['publicKey']) ? trim((string) $_POST['publicKey']) : '';
+            // Accept the common OpenSSH public-key types VirtFusion itself
+            // supports; reject anything else before it ever reaches the API.
+            if ($sshPublicKey === '' || strlen($sshPublicKey) > 8192
+                || ! preg_match('/^(ssh-rsa|ssh-ed25519|ssh-dss|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)\s+[A-Za-z0-9+\/]+=*(\s+\S.*)?$/', $sshPublicKey)) {
+                $vf->output(['success' => false, 'errors' => 'Invalid SSH public key format'], true, true, 400);
+                break;
+            }
+
+            $cs = new ConfigureService;
+            $vfUser = $cs->getVFUserDetails($clientId);
+            if (! $vfUser) {
+                $vf->output(['success' => false, 'errors' => 'Unable to resolve your account'], true, true, 500);
+                break;
+            }
+
+            $newKeyId = $cs->createUserSshKey((int) $vfUser['id'], $sshPublicKey, $sshKeyName);
+
+            if ($newKeyId) {
+                Log::insert('sshKeyAdd', ['clientId' => $clientId, 'keyId' => $newKeyId], ['name' => $sshKeyName]);
+                $vf->output(['success' => true, 'data' => ['id' => $newKeyId, 'name' => $sshKeyName]], true, true, 200);
+                break;
+            }
+
+            $vf->output(['success' => false, 'errors' => 'Failed to add SSH key'], true, true, 500);
+            break;
+
+            /**
+             * Delete an SSH key from the customer's VirtFusion account.
+             */
+        case 'sshKeyDelete':
+
+            // Mutation: anti-CSRF.
+            //
+            // IDOR NOTE: VirtFusion's DELETE /ssh_keys/{id} is scoped by the
+            // module's account-wide-admin API token, not by end-user identity
+            // — nothing upstream stops one customer from deleting another
+            // customer's key by guessing/incrementing an ID. We close that
+            // gap here: fetch the requesting customer's OWN key list and only
+            // proceed if the requested ID actually appears in it.
+            $vf->requirePost();
+            $vf->requireSameOrigin();
+
+            $serviceID = $vf->validateServiceID(true);
+
+            $clientId = $vf->validateUserOwnsService($serviceID);
+            if (! $clientId) {
+                $vf->output(['success' => false, 'errors' => 'service <> owner mismatch'], true, true, 403);
+                break;
+            }
+
+            $vf->requireProvisionedService($serviceID);
+            $vf->requireRateLimit('sshKeyDelete:' . $clientId, 5);
+
+            $deleteKeyId = isset($_POST['keyId']) ? (int) $_POST['keyId'] : 0;
+            if ($deleteKeyId <= 0) {
+                $vf->output(['success' => false, 'errors' => 'Invalid key ID'], true, true, 400);
+                break;
+            }
+
+            $cs = new ConfigureService;
+            $user = User::find($clientId);
+            $sshKeysData = $cs->getUserSshKeys($user);
+            $ownsKey = false;
+            if ($sshKeysData && isset($sshKeysData['data'])) {
+                foreach ($sshKeysData['data'] as $k) {
+                    if ((int) ($k['id'] ?? 0) === $deleteKeyId) {
+                        $ownsKey = true;
+                        break;
+                    }
+                }
+            }
+
+            if (! $ownsKey) {
+                Log::insert('sshKeyDelete:ownership', ['clientId' => $clientId, 'keyId' => $deleteKeyId], 'Key not owned by this user');
+                $vf->output(['success' => false, 'errors' => 'SSH key does not belong to this account'], true, true, 403);
+                break;
+            }
+
+            $deleted = $cs->deleteUserSshKey($deleteKeyId);
+
+            if ($deleted) {
+                Log::insert('sshKeyDelete:ok', ['clientId' => $clientId, 'keyId' => $deleteKeyId], []);
+                $vf->output(['success' => true, 'data' => ['id' => $deleteKeyId]], true, true, 200);
+                break;
+            }
+
+            $vf->output(['success' => false, 'errors' => 'Failed to delete SSH key'], true, true, 500);
             break;
 
             /**
@@ -580,17 +733,121 @@ try {
     <input type="hidden" id="pass" value="<?= $esc($password) ?>">
     <input type="hidden" id="server-name" value="<?= $esc($serverName) ?>">
     <div id="noVNC_container" style="position:fixed;inset:0;"></div>
+    <div id="vf-vnc-status" style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:14px;text-align:center;padding:24px;">
+        <div class="vf-vnc-spinner" style="width:32px;height:32px;border:3px solid #333;border-top-color:#6cf;border-radius:50%;animation:vf-vnc-spin 0.9s linear infinite;"></div>
+        <div id="vf-vnc-status-text">Connecting to console&hellip;</div>
+        <div id="vf-vnc-status-hint" style="display:none;font-size:13px;color:#888;max-width:360px;">
+            This is taking longer than usual — the console may still be starting up on the server.<br>
+            <a href="#" id="vf-vnc-reload" style="color:#6cf;">Reload and try again</a>
+        </div>
+    </div>
+    <style>@keyframes vf-vnc-spin{to{transform:rotate(360deg);}}</style>
     <script nonce="<?= $esc($nonce) ?>">
         // The token was just rotated (toggleVnc POST above), which spins the VNC
-        // process up on the hypervisor. Loading the noVNC bundle immediately can
-        // race that startup — the wss proxy then drops the socket with a 1006.
-        // Delaying the bundle load a couple of seconds lets the hypervisor bind
-        // the port first. (Timing fix contributed by ThakorRohan / FlashRDP.)
-        setTimeout(function () {
-            var s = document.createElement('script');
-            s.src = <?= json_encode($vncJsSrc, JSON_UNESCAPED_SLASHES) ?>;
-            document.body.appendChild(s);
-        }, 2500);
+        // process up on the hypervisor — it can take several seconds before the
+        // wss proxy actually has a live backend to hand off to. VirtFusion gives
+        // us no readiness signal to poll (its "enabled" flag is documented as
+        // unreliable even when true), so instead of guessing a fixed delay we
+        // actively probe the real wss endpoint ourselves: open a throwaway
+        // WebSocket, and only load the noVNC bundle once one actually succeeds
+        // and stays open — not just "accepted then immediately closed", which a
+        // fronting proxy can do even when nothing is listening behind it.
+        // Retries with backoff up to ~45s; if every attempt fails, loads the
+        // bundle anyway as a last resort (never worse than the old behaviour)
+        // and leaves the "reload" hint visible.
+        (function () {
+            var wssUrl = document.getElementById('con').value;
+            var vncJsSrc = <?= json_encode($vncJsSrc, JSON_UNESCAPED_SLASHES) ?>;
+            var statusText = document.getElementById('vf-vnc-status-text');
+            var maxAttempts = 20;
+            var retryDelayMs = 2000;
+            var holdOpenMs = 600;
+            var attempt = 0;
+            var settled = false;
+
+            function loadNoVncBundle() {
+                if (settled) return;
+                settled = true;
+                var s = document.createElement('script');
+                s.src = vncJsSrc;
+                document.body.appendChild(s);
+            }
+
+            function probe() {
+                attempt++;
+                if (statusText && attempt > 1) {
+                    statusText.textContent = 'Connecting to console… (attempt ' + attempt + ')';
+                }
+                var ws;
+                try {
+                    ws = new WebSocket(wssUrl);
+                } catch (e) {
+                    scheduleRetry();
+                    return;
+                }
+                var opened = false;
+                var decided = false;
+                ws.onopen = function () {
+                    opened = true;
+                    // A fronting proxy can accept the WS handshake even with no
+                    // live backend, then close moments later — only treat this
+                    // as real readiness if the socket survives briefly.
+                    setTimeout(function () {
+                        if (decided) return;
+                        decided = true;
+                        try { ws.close(); } catch (e) {}
+                        loadNoVncBundle();
+                    }, holdOpenMs);
+                };
+                ws.onclose = function () {
+                    if (decided) return;
+                    decided = true;
+                    scheduleRetry();
+                };
+                ws.onerror = function () {
+                    if (decided || opened) return;
+                    decided = true;
+                    try { ws.close(); } catch (e) {}
+                    scheduleRetry();
+                };
+            }
+
+            function scheduleRetry() {
+                if (settled) return;
+                if (attempt >= maxAttempts) {
+                    loadNoVncBundle();
+                    var hint = document.getElementById('vf-vnc-status-hint');
+                    if (hint) hint.style.display = 'block';
+                    return;
+                }
+                setTimeout(probe, retryDelayMs);
+            }
+
+            probe();
+        })();
+
+        // We can't inspect noVNC's internal connection state (it's
+        // VirtFusion's own bundle, not ours), so hide our status overlay
+        // the moment ANYTHING renders into its container — a
+        // library-agnostic signal that noVNC is up and doing its own thing
+        // (success or its own error UI either way means we should get out
+        // of the way).
+        try {
+            new MutationObserver(function (mutations, obs) {
+                if (document.getElementById('noVNC_container').childNodes.length > 0) {
+                    document.getElementById('vf-vnc-status').style.display = 'none';
+                    obs.disconnect();
+                }
+            }).observe(document.getElementById('noVNC_container'), { childList: true });
+        } catch (e) { /* MutationObserver unavailable — status overlay stays until reload */ }
+
+        var reloadLink = document.getElementById('vf-vnc-reload');
+        if (reloadLink) {
+            reloadLink.addEventListener('click', function (e) {
+                e.preventDefault();
+                location.reload();
+            });
+        }
     </script>
 </body>
 </html><?php
@@ -598,12 +855,20 @@ try {
             break;
 
             /**
-             * Toggle VNC on/off.
+             * Enable/disable VNC — powers the VNC tab. Live customer action
+             * (re-activated; previously unused by any UI since 1.5.0).
              *
-             * Dead path as of 1.5.0 (UI no longer exposes a toggle — see
-             * VNC notes in CLAUDE.md). Kept for backwards-compat in case any
-             * out-of-tree caller invokes it; gated as if it were live so
-             * leaving it here doesn't widen the attack surface.
+             * Enabling isn't instant on VirtFusion's side — their own panel
+             * shows a multi-second "Enable VNC" hypervisor task before the
+             * console is actually reachable, and their API gives no queue/
+             * task id we can reliably poll for it (their own OpenAPI example
+             * shows queueId: null on this endpoint). So on enable, this
+             * blocks the response for a bounded window (~15s), re-polling
+             * the plain GET /vnc endpoint's `enabled` flag ourselves, and
+             * reports back whether it was actually confirmed ready — rather
+             * than the client guessing a delay of its own (which is what an
+             * earlier, less reliable fix attempt did). Disable is a fire-
+             * and-forget flag flip, nothing to wait for.
              */
         case 'toggleVnc':
 
@@ -618,17 +883,53 @@ try {
             }
 
             $vf->requireProvisionedService($serviceID);
-            $vf->requireRateLimit('toggleVnc:' . $serviceID, 5);
+            // Window is wider than the poll loop below can take (~15s) so a
+            // slow-to-respond enable can't be immediately re-triggered.
+            $vf->requireRateLimit('toggleVnc:' . $serviceID, 20);
 
             $enabled = isset($_POST['enabled']) && $_POST['enabled'] === '1';
             $result = $vf->toggleVnc($serviceID, $enabled);
 
-            if ($result !== false) {
-                $vf->output(['success' => true, 'data' => $result], true, true, 200);
+            if ($result === false) {
+                $vf->output(['success' => false, 'errors' => 'Failed to ' . ($enabled ? 'enable' : 'disable') . ' VNC'], true, true, 500);
                 break;
             }
 
-            $vf->output(['success' => false, 'errors' => 'Failed to toggle VNC'], true, true, 500);
+            $confirmedEnabled = ! $enabled;
+            if ($enabled) {
+                for ($i = 0; $i < 10; $i++) {
+                    usleep(1500000);
+                    $check = $vf->getVncConsole($serviceID);
+                    if ($check === false) {
+                        continue;
+                    }
+                    $checkRoot = isset($check['data']) ? $check['data'] : $check;
+                    if (! empty($checkRoot['vnc']['enabled'])) {
+                        $confirmedEnabled = true;
+                        $result = $check;
+                        break;
+                    }
+                }
+            }
+
+            // Redact the plaintext VNC password (and wss token, equally
+            // sensitive) before this reaches page-level JS — this action
+            // only needs to report enabled/disabled state to the VNC tab,
+            // never the credentials themselves. The actual console
+            // connection (vncViewer) fetches and injects the password
+            // entirely server-side, so nothing here depends on the browser
+            // having seen it. Direct external VNC login (ip:port + this
+            // password in a native client) is being blocked at the network
+            // level for this install, so there's no legitimate reason for a
+            // customer to see the plaintext password on this page at all.
+            if (isset($result['data']['vnc']['password'])) {
+                unset($result['data']['vnc']['password']);
+            }
+            if (isset($result['data']['vnc']['wss'])) {
+                unset($result['data']['vnc']['wss']);
+            }
+
+            $vf->output(['success' => true, 'data' => $result, 'confirmedEnabled' => $confirmedEnabled], true, true, 200);
             break;
 
             // =================================================================

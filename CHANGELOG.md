@@ -2,6 +2,21 @@
 
 All notable changes to the VirtFusion Direct Provisioning Module for WHMCS.
 
+## [1.7.0] - 2026-12-05
+
+> **Tested against:** WHMCS 9.0.3 and VirtFusion 8.0.0.
+
+### Features
+
+- **Extra Bandwidth add-on.** A quantity configurable option named `Extra Bandwidth` (or the name mapped to `trafficAddon` in `config/ConfigOptionMapping.php`) adds 1 TB (1000 GB) per unit to the server's allowance. Unlike `Bandwidth`, which sets the allowance outright, it adds to the package's own allowance, so the package keeps owning the base. On order the server is created with the package allowance plus the extra. On Change Package (which WHMCS also runs when the customer buys more or less of the add-on), the server goes back to the new package's allowance and the extra is added again; a failure there is returned to WHMCS instead of only being logged, since the customer would otherwise lose traffic they paid for. Products without the option behave exactly as before.
+
+### Bug Fixes
+
+- **Usage sync wrote to columns WHMCS does not have.** `UsageUpdate` wrote `bwused`/`diskused`, but `tblhosting`'s columns are `bwusage`/`diskusage`, so every write failed and WHMCS showed 0 usage for every VPS. Fixed.
+- **Usage now follows the server's traffic policy.** VirtFusion 8.0.0 can count inbound only, outbound only, or both. Usage in WHMCS and in the client area now counts the same direction(s) as the allowance (from `traffic.public.policy.direction`), instead of always in + out. In bandwidth polling mode this adds one plain `GET /servers/{id}` per service (no `remoteState`, so no hypervisor round-trip).
+- **Usage is in VirtFusion's own GB.** Since 8.0.0 VirtFusion counts decimal GB (`trafficBytesPerGb`); usage was divided by binary GB, under-reporting it by about 7% against the allowance. Traffic blocks bought for the current period are now included in WHMCS's bandwidth limit.
+- **Client area shows large allowances in TB** ("4 TB" instead of "4000 GB").
+
 ## [1.6.1] - 2026-07-01
 
 > **Tested against:** WHMCS 9.0.3 and VirtFusion v7.0.0 Build 9.

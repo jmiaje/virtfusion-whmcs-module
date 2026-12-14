@@ -218,6 +218,10 @@ class UsageUpdater
                     }
                     if (self::pollsDisk($job['mode'])) {
                         $requests['server:' . $serviceId] = $cp['url'] . '/servers/' . $job['vfId'] . '?remoteState=true';
+                    } elseif (self::pollsBandwidth($job['mode'])) {
+                        // The traffic policy (which direction counts) lives on the server object. A plain
+                        // read: no remoteState, so no hypervisor round-trip.
+                        $requests['server:' . $serviceId] = $cp['url'] . '/servers/' . $job['vfId'];
                     }
                 }
                 if ($requests === []) {
@@ -370,11 +374,13 @@ class UsageUpdater
      * Build the tblhosting update array (sans lastupdate) for one service from
      * its decoded API responses, honouring exactly which metrics $mode polls.
      *
-     * Unit conventions (preserved from the original implementation):
-     *   diskused  = round(sum(fsinfo[].used-bytes) / 1MiB)  [MB], only when > 0
+     * Unit conventions (WHMCS's tblhosting columns are diskusage/disklimit/bwusage/bwlimit, all in MB):
+     *   diskusage = round(sum(fsinfo[].used-bytes) / 1MiB)  [MB], only when > 0
      *   disklimit = settings.resources.storage (GB) * 1024   [MB]
-     *   bwused    = round(monthly[0].total / 1MiB)           [MB]
-     *   bwlimit   = monthly[0].limit (GB) * 1024, 0 => 0 (unlimited)  [MB]
+     *   bwusage   = monthly[0] counted bytes (tx, rx or total by the server's traffic policy direction)
+     *               in VirtFusion GB (trafficBytesPerGb: decimal since 8.0.0) * 1024  [MB]
+     *   bwlimit   = (monthly[0].limit + its traffic blocks) GB * 1024, 0 => 0 (unlimited)  [MB]
+     * Usage and limit use the same GB, so WHMCS's percentage matches VirtFusion's.
      *
      * @param  string  $mode  One of the MODE_* constants.
      * @param  array|null  $server  Decoded /servers/{id}?remoteState=true 'data'.
@@ -388,7 +394,7 @@ class UsageUpdater
         if (self::pollsDisk($mode) && is_array($server)) {
             // Disk usage — derived from qemu-agent fsinfo when available. Sum all
             // reported filesystems (root + extra mounts), bytes -> MB. If the
-            // agent isn't running there are no entries and we leave diskused
+            // agent isn't running there are no entries and we leave diskusage
             // untouched rather than zeroing a real value.
             $fsinfo = $server['remoteState']['agent']['fsinfo'] ?? null;
             if (is_array($fsinfo) && $fsinfo !== []) {
@@ -399,7 +405,7 @@ class UsageUpdater
                     }
                 }
                 if ($diskUsedBytes > 0) {
-                    $update['diskused'] = (int) round($diskUsedBytes / 1048576);
+                    $update['diskusage'] = (int) round($diskUsedBytes / 1048576);
                 }
             }
 
@@ -415,13 +421,23 @@ class UsageUpdater
                 // counter and the GB limit, so one /traffic read yields used + limit.
                 $currentPeriod = $traffic['monthly'][0] ?? null;
                 if (is_array($currentPeriod)) {
-                    if (isset($currentPeriod['total']) && is_numeric($currentPeriod['total'])) {
-                        $update['bwused'] = (int) round($currentPeriod['total'] / 1048576);
+                    // VirtFusion's GB: decimal (1e9 bytes) by default since 8.0.0, binary before.
+                    $bytesPerGb = (float) ($traffic['trafficBytesPerGb'] ?? 0) ?: 1073741824.0;
+                    // Only the direction(s) the server's traffic policy counts (outbound only, inbound
+                    // only, or both); both when the server object is unavailable.
+                    $direction = is_array($server) ? ($server['traffic']['public']['policy']['direction'] ?? null) : null;
+                    $countedBytes = Module::countedTrafficBytes($currentPeriod, $direction);
+                    if ($countedBytes !== null) {
+                        $update['bwusage'] = (int) round($countedBytes / $bytesPerGb * 1024);
                     }
                     if (isset($currentPeriod['limit']) && is_numeric($currentPeriod['limit'])) {
                         // limit is GB; 0 = unmetered, which WHMCS represents the same
-                        // way (0 bwlimit = no cap).
+                        // way (0 bwlimit = no cap). Traffic blocks bought for this
+                        // period are not in limit, so add them.
                         $limitGB = (int) $currentPeriod['limit'];
+                        foreach ((array) ($currentPeriod['blocks'] ?? []) as $block) {
+                            $limitGB += $limitGB > 0 && is_numeric($block['traffic'] ?? null) ? (int) $block['traffic'] : 0;
+                        }
                         $update['bwlimit'] = $limitGB > 0 ? $limitGB * 1024 : 0;
                     }
                 }

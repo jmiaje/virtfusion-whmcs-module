@@ -48,6 +48,12 @@ namespace WHMCS\Module\Server\VirtFusionDirect;
  */
 class ServerResource
 {
+    /** A GB figure for people: "500 GB", or "4 TB" / "1.5 TB" from 1000 GB up (VirtFusion's GB are decimal since 8.0.0). */
+    public static function formatGb(int $gb): string
+    {
+        return $gb >= 1000 ? round($gb / 1000, 2) . ' TB' : $gb . ' GB';
+    }
+
     /**
      * Normalise a VirtFusion API server response into a flat associative array.
      *
@@ -62,7 +68,7 @@ class ServerResource
 
         if (isset($server['settings']['resources']['traffic'])) {
             if ($server['settings']['resources']['traffic'] > 0) {
-                $traffic = $server['settings']['resources']['traffic'] . ' GB';
+                $traffic = self::formatGb((int) $server['settings']['resources']['traffic']);
             } else {
                 // limit=0 in VirtFusion means "no cap on this period". We
                 // surface that as "Unmetered" rather than "Unlimited" — limits
@@ -77,10 +83,15 @@ class ServerResource
         // (rather than the non-existent server.usage.traffic.used path that we
         // historically referenced) is what unblocks the "X GB / Unmetered" display
         // for unmetered plans — there IS usage to show even when there's no cap.
+        // Counted in VirtFusion's own GB (decimal since 8.0.0, binary before), the
+        // unit of the allowance, so "used of limit" compares like with like.
+        $bytesPerGb = (int) ($server['trafficBytesPerGb'] ?? $server['traffic']['bytesPerGb'] ?? 0) ?: 1073741824;
+        $trafficUsedGb = null;
         $trafficUsed = '-';
         if (isset($server['trafficUsedBytes']) && is_numeric($server['trafficUsedBytes'])) {
             $bytes = (int) $server['trafficUsedBytes'];
-            $trafficUsed = ($bytes > 0 ? round($bytes / 1073741824, 2) : 0) . ' GB';
+            $trafficUsedGb = $bytes > 0 ? round($bytes / $bytesPerGb, 2) : 0;
+            $trafficUsed = $trafficUsedGb . ' GB';
         }
 
         $data = [
@@ -91,7 +102,12 @@ class ServerResource
             'trafficUsed' => $trafficUsed,
             'storage' => isset($server['settings']['resources']['storage']) ? $server['settings']['resources']['storage'] . ' GB' : '-',
             'cpu' => isset($server['settings']['resources']['cpuCores']) ? $server['settings']['resources']['cpuCores'] . ' Core(s)' : '-',
+            // 'status' is VirtFusion's BUILD-lifecycle field (queued/allocated/
+            // complete/failed/...) — NOT a power state. Do not use it to decide
+            // whether the VM is running; use live.state (below) for that once
+            // buildFailed=false and status=complete.
             'status' => isset($server['state']) ? $server['state'] : 'unknown',
+            'buildFailed' => (bool) ($server['buildFailed'] ?? false),
             'powerStatus' => isset($server['hypervisor']['settings']['state']) ? $server['hypervisor']['settings']['state'] : 'unknown',
             'username' => isset($server['owner']['email']) ? $server['owner']['email'] : '',
             'password' => '',
@@ -102,12 +118,28 @@ class ServerResource
                 'ipv6Unformatted' => [],
                 'mac' => '-',
             ],
+            // Fuller network info for the client-area Network tab, matching
+            // what VirtFusion's own panel shows — interface identity/speed
+            // plus per-IP gateway/netmask/resolvers/RDNS. primaryNetwork
+            // above stays untouched (still just address strings) since
+            // other consumers (Overview tab IP rows) only need those.
+            'networkDetail' => [
+                'interface' => '-',
+                'type' => '-',
+                'mac' => '-',
+                // 0 = unmetered/unlimited (VirtFusion returns 0 when no
+                // speed cap is configured at the package level).
+                'speedInMbps' => 0,
+                'speedOutMbps' => 0,
+                'ipv4' => [],
+                'ipv6' => [],
+            ],
             'vncEnabled' => isset($server['vnc']['enabled']) ? (bool) $server['vnc']['enabled'] : false,
             'memoryRaw' => isset($server['settings']['resources']['memory']) ? (int) $server['settings']['resources']['memory'] : 0,
             'cpuRaw' => isset($server['settings']['resources']['cpuCores']) ? (int) $server['settings']['resources']['cpuCores'] : 0,
             'storageRaw' => isset($server['settings']['resources']['storage']) ? (int) $server['settings']['resources']['storage'] : 0,
             'trafficRaw' => isset($server['settings']['resources']['traffic']) ? (int) $server['settings']['resources']['traffic'] : 0,
-            'trafficUsedRaw' => isset($server['trafficUsedBytes']) ? round((int) $server['trafficUsedBytes'] / 1073741824, 2) : 0,
+            'trafficUsedRaw' => $trafficUsedGb ?? 0,
 
             // -- Identity / catalog ---------------------------------------
             // os.templateName is always present; qemuAgent.os.* only when
@@ -156,22 +188,50 @@ class ServerResource
         if (array_key_exists('network', $server)) {
             if (array_key_exists('interfaces', $server['network'])) {
                 if (count($server['network']['interfaces'])) {
+                    $iface = $server['network']['interfaces'][0];
 
-                    if (isset($server['network']['interfaces'][0]['mac'])) {
-                        $data['primaryNetwork']['mac'] = $server['network']['interfaces'][0]['mac'];
+                    if (isset($iface['mac'])) {
+                        $data['primaryNetwork']['mac'] = $iface['mac'];
+                        $data['networkDetail']['mac'] = $iface['mac'];
                     }
+                    $data['networkDetail']['interface'] = $iface['name'] ?? '-';
+                    $data['networkDetail']['type'] = $iface['type'] ?? '-';
+                    // inAverage/outAverage are Mbps caps; 0 means uncapped.
+                    $data['networkDetail']['speedInMbps'] = (int) ($iface['inAverage'] ?? 0);
+                    $data['networkDetail']['speedOutMbps'] = (int) ($iface['outAverage'] ?? 0);
 
-                    if (isset($server['network']['interfaces'][0]['ipv4']) && count($server['network']['interfaces'][0]['ipv4'])) {
+                    if (isset($iface['ipv4']) && count($iface['ipv4'])) {
                         $data['primaryNetwork']['ipv4'] = [];
-                        foreach ($server['network']['interfaces'][0]['ipv4'] as $ip) {
+                        foreach ($iface['ipv4'] as $ip) {
                             $data['primaryNetwork']['ipv4'][] = $ip['address'];
+                            $data['networkDetail']['ipv4'][] = [
+                                'address' => $ip['address'] ?? '-',
+                                'gateway' => $ip['gateway'] ?? '-',
+                                'netmask' => $ip['netmask'] ?? '-',
+                                'resolver1' => $ip['resolver1'] ?? '-',
+                                'resolver2' => $ip['resolver2'] ?? '-',
+                                'rdns' => $ip['rdns'] ?? '-',
+                            ];
                         }
                     }
 
-                    if (isset($server['network']['interfaces'][0]['ipv6']) && count($server['network']['interfaces'][0]['ipv6'])) {
+                    if (isset($iface['ipv6']) && count($iface['ipv6'])) {
                         $data['primaryNetwork']['ipv6'] = [];
-                        foreach ($server['network']['interfaces'][0]['ipv6'] as $ip) {
+                        foreach ($iface['ipv6'] as $ip) {
                             $data['primaryNetwork']['ipv6'][] = $ip['subnet'] . '/' . $ip['cidr'];
+                            $data['networkDetail']['ipv6'][] = [
+                                'subnet' => $ip['subnet'] ?? '-',
+                                'cidr' => $ip['cidr'] ?? null,
+                                'gateway' => $ip['gateway'] ?? '-',
+                                'resolver1' => $ip['resolver1'] ?? '-',
+                                'resolver2' => $ip['resolver2'] ?? '-',
+                                // Whether this /64 (or whatever block size) is
+                                // out of individually-assignable addresses —
+                                // not a signal about IPv6 availability in
+                                // general (VirtFusion's API exposes no such
+                                // flag; see CLAUDE.md's Network tab note).
+                                'exhausted' => (bool) ($ip['exhausted'] ?? false),
+                            ];
                         }
                     }
                 }

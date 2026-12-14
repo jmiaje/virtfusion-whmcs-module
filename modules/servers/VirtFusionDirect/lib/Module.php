@@ -317,10 +317,16 @@ class Module
                 $trafficReq = $this->initCurl($ctx['cp']['token']);
                 $trafficResp = $trafficReq->get($ctx['cp']['url'] . '/servers/' . $ctx['serverId'] . '/traffic');
                 if ($trafficReq->getRequestInfo('http_code') == '200') {
-                    $trafficJson = json_decode($trafficResp);
-                    $current = $trafficJson->data->monthly[0] ?? null;
-                    if ($current && isset($current->total) && is_numeric($current->total)) {
-                        $serverObj->data->trafficUsedBytes = (int) $current->total;
+                    $trafficJson = json_decode($trafficResp, true);
+                    $current = $trafficJson['data']['monthly'][0] ?? null;
+                    $direction = $serverObj->data->traffic->public->policy->direction ?? null;
+                    $counted = is_array($current) ? self::countedTrafficBytes($current, $direction) : null;
+                    if ($counted !== null) {
+                        // Only the direction(s) the server's policy counts, so "used" matches its allowance.
+                        $serverObj->data->trafficUsedBytes = $counted;
+                    }
+                    if (isset($trafficJson['data']['trafficBytesPerGb']) && is_numeric($trafficJson['data']['trafficBytesPerGb'])) {
+                        $serverObj->data->trafficBytesPerGb = (int) $trafficJson['data']['trafficBytesPerGb'];
                     }
                 }
             } catch (\Exception $e) {
@@ -376,14 +382,26 @@ class Module
      *
      * @param  int  $serviceID
      * @param  int  $osId  Operating system template ID
-     * @param  string|null  $hostname  Optional new hostname
+     * @param  string  $hostname  Hostname/name to (re)assign — sent as BOTH
+     *                            VirtFusion's `name` (display label) and
+     *                            `hostname` (guest DNS hostname) fields. See
+     *                            the "Hostname/name gotcha" note in
+     *                            CLAUDE.md: `/build` 422s (with an unhelpful
+     *                            empty errors[] body) on a server that's
+     *                            never been built unless `name` specifically
+     *                            is supplied — `ConfigureService::
+     *                            initServerBuild()`'s checkout-time build is
+     *                            the proof, it has only ever set `name`, and
+     *                            that path works. client.php requires and
+     *                            validates a non-empty value before ever
+     *                            calling this method.
      * @return object|false
      */
-    public function rebuildServer($serviceID, $osId, $hostname = null, $sshKey = null)
+    public function rebuildServer($serviceID, $osId, $hostname, $sshKey = null)
     {
         try {
             $osId = (int) $osId;
-            if ($osId <= 0) {
+            if ($osId <= 0 || $hostname === '' || $hostname === null) {
                 return false;
             }
 
@@ -392,10 +410,7 @@ class Module
                 return false;
             }
 
-            $buildData = ['operatingSystemId' => $osId, 'email' => true];
-            if ($hostname !== null && $hostname !== '') {
-                $buildData['hostname'] = $hostname;
-            }
+            $buildData = ['operatingSystemId' => $osId, 'email' => true, 'name' => $hostname, 'hostname' => $hostname];
 
             // Optional SSH key: a numeric value is an existing VirtFusion key ID;
             // a value with a recognised public-key prefix is a raw key that we
@@ -607,7 +622,26 @@ class Module
         }
 
         if (! empty($otherTemplates)) {
-            $categories[] = ['name' => 'Other', 'icon' => $otherIcon ?? null, 'templates' => $otherTemplates];
+            // A VirtFusion install can ALSO have a genuine category literally
+            // named "Other" (>1 templates, survives the loop above via the
+            // normal branch) — merge into that existing entry instead of
+            // pushing a second array item with the same display name, which
+            // would render as two identically-labelled "Other" buckets.
+            $existingOtherIndex = null;
+            foreach ($categories as $idx => $existingCategory) {
+                if ($existingCategory['name'] === 'Other') {
+                    $existingOtherIndex = $idx;
+                    break;
+                }
+            }
+            if ($existingOtherIndex !== null) {
+                $categories[$existingOtherIndex]['templates'] = array_merge($categories[$existingOtherIndex]['templates'], $otherTemplates);
+                if (! $categories[$existingOtherIndex]['icon'] && isset($otherIcon)) {
+                    $categories[$existingOtherIndex]['icon'] = $otherIcon;
+                }
+            } else {
+                $categories[] = ['name' => 'Other', 'icon' => $otherIcon ?? null, 'templates' => $otherTemplates];
+            }
         }
 
         return $categories;
@@ -757,10 +791,22 @@ class Module
                 return false;
             }
 
-            // Body param is "vnc" — NOT "enabled". The API silently no-ops
-            // an unknown key, which is why earlier toggle clicks appeared to
-            // do nothing. Confirmed against the official endpoint signature.
-            $ctx['request']->addOption(CURLOPT_POSTFIELDS, json_encode(['vnc' => (bool) $enabled]));
+            // VirtFusion's own OpenAPI schema for POST /servers/{id}/vnc
+            // documents the body as {action: "enable"|"disable"} (a string
+            // enum) — NOT a {vnc: bool} or {enabled: bool} flag. A previous
+            // version of this code sent {vnc: bool} based on a claim it had
+            // been "confirmed against the official endpoint signature,"
+            // which doesn't match the vendored spec and, empirically,
+            // didn't reliably enable VNC either (VirtFusion likely just
+            // silently ignores the unrecognised key and returns 200 without
+            // changing anything). Send both conventions — the documented
+            // `action` string plus the legacy `vnc` boolean — so whichever
+            // one a given VirtFusion version actually reads, the request
+            // still carries the right instruction either way.
+            $ctx['request']->addOption(CURLOPT_POSTFIELDS, json_encode([
+                'action' => $enabled ? 'enable' : 'disable',
+                'vnc' => (bool) $enabled,
+            ]));
             $data = $ctx['request']->post($ctx['cp']['url'] . '/servers/' . $ctx['serverId'] . '/vnc');
             Log::insert(__FUNCTION__, $ctx['request']->getRequestInfo(), $data);
 
@@ -784,6 +830,87 @@ class Module
 
             return false;
         }
+    }
+
+    // =========================================================================
+    // Extra Bandwidth (traffic bought on top of the package)
+    // =========================================================================
+
+    /** One unit of the "Extra Bandwidth" quantity option, in VirtFusion GB (decimal since 8.0.0): 1 TB. */
+    public const TRAFFIC_ADDON_GB_PER_UNIT = 1000;
+
+    /**
+     * Units of extra traffic the service has bought: the "Extra Bandwidth" quantity option (or the name mapped to
+     * 'trafficAddon' in config/ConfigOptionMapping.php). Null when the product does not offer the option, so its
+     * servers keep exactly the traffic VirtFusion gives them.
+     *
+     * Unlike the "Bandwidth" option, which sets the allowance outright (custom VPS), this one adds to it, so the
+     * package keeps owning the base allowance and a package change can never lose what the customer bought.
+     */
+    public static function trafficAddonUnits(array $params): ?int
+    {
+        $value = $params['configoptions'][self::configOptionName('trafficAddon', 'Extra Bandwidth')] ?? null;
+
+        return is_numeric($value) ? max(0, (int) $value) : null;
+    }
+
+    /**
+     * Bytes of a /servers/{id}/traffic period that count against the allowance, following the server's
+     * traffic policy direction (GET /servers/{id}: traffic.public.policy.direction, VirtFusion 8.0.0+):
+     * 2 = inbound only (rx), 3 = outbound only (tx), anything else = both (total). Null without the counters.
+     *
+     * @param  array  $period  One monthly[] entry: rx, tx, total in bytes
+     */
+    public static function countedTrafficBytes(array $period, $direction): ?int
+    {
+        $key = match ((int) $direction) {
+            2 => 'rx',
+            3 => 'tx',
+            default => 'total',
+        };
+
+        return isset($period[$key]) && is_numeric($period[$key]) ? (int) $period[$key] : null;
+    }
+
+    /** The allowance with the extra traffic added, in GB. A base of 0 (unlimited) stays unlimited. */
+    public static function trafficWithAddon(int $baseGb, int $units): int
+    {
+        return $baseGb > 0 ? $baseGb + $units * self::TRAFFIC_ADDON_GB_PER_UNIT : $baseGb;
+    }
+
+    /** The WHMCS configurable option name for one of the module's keys, honouring config/ConfigOptionMapping.php. */
+    public static function configOptionName(string $key, string $default): string
+    {
+        static $custom = null;
+        if ($custom === null) {
+            $file = ROOTDIR . '/modules/servers/VirtFusionDirect/config/ConfigOptionMapping.php';
+            $custom = file_exists($file) ? (array) require $file : [];
+        }
+
+        return isset($custom[$key]) && is_string($custom[$key]) ? $custom[$key] : $default;
+    }
+
+    /**
+     * A VirtFusion package's traffic allowance in GB (0 = unlimited), or null when it cannot be read.
+     *
+     * @param  array  $cp  Control server from getCP()
+     */
+    public function packageTraffic(array $cp, int $packageId): ?int
+    {
+        try {
+            $request = $this->initCurl($cp['token']);
+            $data = json_decode((string) $request->get($cp['url'] . '/packages/' . $packageId));
+
+            if ((int) $request->getRequestInfo('http_code') === 200 && isset($data->data->traffic) && is_numeric($data->data->traffic)) {
+                return (int) $data->data->traffic;
+            }
+
+            Log::insert(__FUNCTION__, $request->getRequestInfo(), $data);
+        } catch (\Exception $e) {
+            Log::insert(__FUNCTION__, ['packageId' => $packageId], $e->getMessage());
+        }
+
+        return null;
     }
 
     // =========================================================================
@@ -1314,6 +1441,22 @@ class Module
     }
 
     /**
+     * Non-fatal counterpart to requireProvisionedService() — a plain boolean
+     * check for read paths (client.php's serverData case) that want to
+     * render a friendly "still being set up" state instead of hard-failing
+     * with a 409. Mutating actions should keep using requireProvisionedService().
+     *
+     * @param  int  $serviceID  WHMCS service ID
+     * @return bool
+     */
+    public function isServiceProvisioned(int $serviceID): bool
+    {
+        $row = Database::getSystemService($serviceID);
+
+        return $row && ! empty($row->server_id);
+    }
+
+    /**
      * Create a pre-configured Curl instance with JSON Accept/Content-Type headers
      * and a Bearer token for authenticating against the VirtFusion API.
      *
@@ -1497,6 +1640,74 @@ class Module
         }
 
         return $this->catalogueCp;
+    }
+
+    /**
+     * Best-effort, account-wide check for whether ANY enabled IPv6 block
+     * with free capacity exists on this VirtFusion install.
+     *
+     * IMPORTANT CAVEAT: VirtFusion's `/connectivity/ipblocks` listing has no
+     * field associating a block with a specific hypervisor group (confirmed
+     * against the OpenAPI schema — blocks only carry an admin-chosen free-text
+     * `name`, e.g. "V6 For BHV 1,3", not a queryable relation). So this can
+     * only ever answer "does IPv6 exist ANYWHERE on this install", not "is it
+     * available for THIS server's specific hypervisor group" the way
+     * VirtFusion's own panel's "IPv6 Availability" banner does. Callers must
+     * phrase this as a soft "may be available" hint, never a guarantee, and
+     * there is no self-service attach/enable endpoint to pair it with — see
+     * the Network tab note in CLAUDE.md.
+     *
+     * Cached 10 min (account-wide capacity changes rarely) under a fixed key
+     * — there is no per-server variant of this call.
+     *
+     * @return bool
+     */
+    public function checkIpv6BlocksExist(): bool
+    {
+        try {
+            $cacheKey = 'ipv6blocks:any';
+            $cached = Cache::get($cacheKey);
+            if ($cached !== null) {
+                return (bool) $cached;
+            }
+
+            $cp = $this->getCatalogueCp();
+            if (! $cp) {
+                return false;
+            }
+
+            $request = $this->initCurl($cp['token']);
+            $data = $request->get($cp['url'] . '/connectivity/ipblocks?results=200');
+            Log::insert(__FUNCTION__, $request->getRequestInfo(), $data);
+
+            if ($request->getRequestInfo('http_code') != 200) {
+                return false;
+            }
+
+            $decoded = json_decode($data, true);
+            $blocks = $decoded['data'] ?? [];
+            $exists = false;
+            if (is_array($blocks)) {
+                foreach ($blocks as $block) {
+                    if (empty($block['enabled'])) {
+                        continue;
+                    }
+                    $ipv6 = $block['ipv6'] ?? [];
+                    if ((int) ($ipv6['freeTotal'] ?? 0) > 0 || (int) ($ipv6['freeGenerated'] ?? 0) > 0) {
+                        $exists = true;
+                        break;
+                    }
+                }
+            }
+
+            Cache::set($cacheKey, $exists, 600);
+
+            return $exists;
+        } catch (\Throwable $e) {
+            Log::insert(__FUNCTION__, [], $e->getMessage());
+
+            return false;
+        }
     }
 
     /**

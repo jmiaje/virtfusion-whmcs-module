@@ -338,7 +338,7 @@ function VirtFusionDirect_validateServerConfig(array $params)
 
 /**
  * Usage Update — called by WHMCS daily cron (once per control server) to sync
- * disk/bandwidth usage into tblhosting (diskused, disklimit, bwused, bwlimit,
+ * disk/bandwidth usage into tblhosting (diskusage, disklimit, bwusage, bwlimit,
  * lastupdate).
  *
  * Delegates to {@see UsageUpdater::run()}, which batches the per-server reads
